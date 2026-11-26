@@ -8,9 +8,194 @@ namespace BeycanPress\CryptoPayLite\Settings;
 
 use BeycanPress\CryptoPayLite\Helpers;
 use BeycanPress\CryptoPayLite\Settings\Settings;
+use BeycanPress\CryptoPayLite\Types\Network\NetworkType;
 
 class EvmChains
 {
+    /**
+     * The networks the payment app offers, as built into assets/js/app.min.js.
+     * The server verifies payments against this list (its RPC URLs and
+     * tokens), never against the network object a request sends.
+     * @var array<int,array<string,mixed>>
+     */
+    private const NETWORKS = [
+        1 => [
+            'hexId' => '0x1',
+            'name' => 'Ethereum',
+            'rpcUrl' => 'https://ethereum-rpc.publicnode.com',
+            'explorerUrl' => 'https://etherscan.io/',
+            'nativeCurrency' => ['symbol' => 'ETH', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'ETH'],
+                ['symbol' => 'USDT', 'address' => '0xdac17f958d2ee523a2206206994597c13d831ec7'],
+                ['symbol' => 'USDC', 'address' => '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'],
+                ['symbol' => 'DAI', 'address' => '0x6b175474e89094c44da98b954eedeac495271d0f'],
+            ],
+        ],
+        8453 => [
+            'hexId' => '0x2105',
+            'name' => 'Base',
+            'rpcUrl' => 'https://base-rpc.publicnode.com',
+            'explorerUrl' => 'https://basescan.org/',
+            'nativeCurrency' => ['symbol' => 'ETH', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'ETH'],
+                ['symbol' => 'USDT', 'address' => '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2'],
+                ['symbol' => 'USDC', 'address' => '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'],
+                ['symbol' => 'DAI', 'address' => '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb'],
+            ],
+        ],
+        56 => [
+            'hexId' => '0x38',
+            'name' => 'BNB Smart Chain',
+            'rpcUrl' => 'https://bsc-rpc.publicnode.com',
+            'explorerUrl' => 'https://bscscan.com/',
+            'nativeCurrency' => ['symbol' => 'BNB', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'BNB'],
+                ['symbol' => 'USDT', 'address' => '0x55d398326f99059ff775485246999027b3197955'],
+                ['symbol' => 'USDC', 'address' => '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d'],
+                ['symbol' => 'DAI', 'address' => '0x1af3f329e8be154074d8769d1ffa4ee058b1dbc3'],
+            ],
+        ],
+        43114 => [
+            'hexId' => '0xa86a',
+            'name' => 'Avalanche C-Chain',
+            'rpcUrl' => 'https://api.avax.network/ext/bc/C/rpc',
+            'explorerUrl' => 'https://cchain.explorer.avax.network/',
+            'nativeCurrency' => ['symbol' => 'AVAX', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'AVAX'],
+                ['symbol' => 'USDT', 'address' => '0xde3a24028580884448a5397872046a019649b084'],
+                ['symbol' => 'USDC', 'address' => '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E'],
+                ['symbol' => 'DAI', 'address' => '0xd586E7F844cEa2F87f50152665BCbc2C279D8d70'],
+            ],
+        ],
+        42161 => [
+            'hexId' => '0xa4b1',
+            'name' => 'Arbitrum One',
+            'rpcUrl' => 'https://arbitrum-one-rpc.publicnode.com',
+            'explorerUrl' => 'https://arbiscan.io/',
+            'nativeCurrency' => ['symbol' => 'ETH', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'ETH'],
+                ['symbol' => 'USDT', 'address' => '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9'],
+                ['symbol' => 'USDC', 'address' => '0xaf88d065e77c8cC2239327C5EDb3A432268e5831'],
+                ['symbol' => 'ARB', 'address' => '0x912CE59144191C1204E64559FE8253a0e49E6548'],
+            ],
+        ],
+        10 => [
+            'hexId' => '0xa',
+            'name' => 'Optimism',
+            'rpcUrl' => 'https://optimism-rpc.publicnode.com',
+            'explorerUrl' => 'https://explorer.optimism.io/',
+            'nativeCurrency' => ['symbol' => 'ETH', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'ETH'],
+                ['symbol' => 'USDT', 'address' => '0x94b008aa00579c1307b0ef2c499ad98a8ce58e58'],
+                ['symbol' => 'USDC', 'address' => '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85'],
+                ['symbol' => 'OP', 'address' => '0x4200000000000000000000000000000000000042'],
+            ],
+        ],
+        137 => [
+            'hexId' => '0x89',
+            'name' => 'Polygon',
+            'rpcUrl' => 'https://polygon-rpc.com/',
+            'explorerUrl' => 'https://polygonscan.com/',
+            'nativeCurrency' => ['symbol' => 'POL', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'POL'],
+                ['symbol' => 'USDT', 'address' => '0xc2132d05d31c914a87c6611c10748aeb04b58e8f'],
+                ['symbol' => 'USDC', 'address' => '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359'],
+                ['symbol' => 'DAI', 'address' => '0x8f3Cf7ad23Cd3CaDbD9735AFf958023239c6A063'],
+            ],
+        ],
+        11155111 => [
+            'hexId' => '0xaa36a7',
+            'mainnetId' => 1,
+            'name' => 'Ethereum Sepolia Testnet',
+            'rpcUrl' => 'https://ethereum-sepolia-rpc.publicnode.com',
+            'explorerUrl' => 'https://sepolia.etherscan.io/',
+            'nativeCurrency' => ['symbol' => 'ETH', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'ETH'],
+                ['symbol' => 'USDT', 'address' => '0x419Fe9f14Ff3aA22e46ff1d03a73EdF3b70A62ED'],
+                ['symbol' => 'USDC', 'address' => '0x13fA158A117b93C27c55b8216806294a0aE88b6D'],
+            ],
+        ],
+        84532 => [
+            'hexId' => '0x14a34',
+            'mainnetId' => 8453,
+            'name' => 'Base Sepolia Testnet',
+            'rpcUrl' => 'https://sepolia.base.org',
+            'explorerUrl' => 'https://sepolia.basescan.org/',
+            'nativeCurrency' => ['symbol' => 'ETH', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'ETH'],
+            ],
+        ],
+        97 => [
+            'hexId' => '0x61',
+            'mainnetId' => 56,
+            'name' => 'BNB Smart Chain Testnet',
+            'rpcUrl' => 'https://bsc-testnet.publicnode.com',
+            'explorerUrl' => 'https://testnet.bscscan.com/',
+            'nativeCurrency' => ['symbol' => 'BNB', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'BNB'],
+                ['symbol' => 'USDT', 'address' => '0xba6670261a05b8504e8ab9c45d97a8ed42573822'],
+            ],
+        ],
+        43113 => [
+            'hexId' => '0xa869',
+            'mainnetId' => 43114,
+            'name' => 'Avalanche FUJI C-Chain Testnet',
+            'rpcUrl' => 'https://api.avax-test.network/ext/bc/C/rpc',
+            'explorerUrl' => 'https://cchain.explorer.avax-test.network',
+            'nativeCurrency' => ['symbol' => 'AVAX', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'AVAX'],
+                ['symbol' => 'USDT', 'address' => '0xFe143522938e253e5Feef14DB0732e9d96221D72'],
+            ],
+        ],
+        421614 => [
+            'hexId' => '0x66eee',
+            'mainnetId' => 42161,
+            'name' => 'Arbitrum Sepolia Testnet',
+            'rpcUrl' => 'https://arbitrum-sepolia-rpc.publicnode.com',
+            'explorerUrl' => 'https://sepolia.arbiscan.io/',
+            'nativeCurrency' => ['symbol' => 'ETH', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'ETH'],
+                ['symbol' => 'USDC', 'address' => '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d'],
+            ],
+        ],
+        11155420 => [
+            'hexId' => '0xaa37dc',
+            'mainnetId' => 10,
+            'name' => 'Optimism Sepolia Testnet',
+            'rpcUrl' => 'https://optimism-sepolia-rpc.publicnode.com',
+            'explorerUrl' => 'https://sepolia-optimism.etherscan.io/',
+            'nativeCurrency' => ['symbol' => 'ETH', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'ETH'],
+                ['symbol' => 'USDC', 'address' => '0x5fd84259d66Cd46123540766Be93DFE6D43130D7'],
+            ],
+        ],
+        80002 => [
+            'hexId' => '0x13882',
+            'mainnetId' => 137,
+            'name' => 'Polygon Amoy Testnet',
+            'rpcUrl' => 'https://rpc-amoy.polygon.technology',
+            'explorerUrl' => 'https://www.oklink.com/amoy',
+            'nativeCurrency' => ['symbol' => 'POL', 'decimals' => 18],
+            'currencies' => [
+                ['symbol' => 'POL'],
+                ['symbol' => 'USDT', 'address' => '0xa02f6adc7926efebbd59fd43a84f4e0c0c91e832'],
+            ],
+        ],
+    ];
+
     /**
      * @var array<int>
      */
@@ -386,5 +571,22 @@ class EvmChains
         }
 
         return $networks;
+    }
+
+    /**
+     * @param int $id
+     * @return NetworkType|null an active network of this site, null otherwise
+     */
+    public static function getActiveNetwork(int $id): ?NetworkType
+    {
+        if (!isset(self::NETWORKS[$id]) || !in_array($id, self::getNetworks(), true)) {
+            return null;
+        }
+
+        /** @var NetworkType */
+        return NetworkType::fromArray(array_merge(self::NETWORKS[$id], [
+            'id' => $id,
+            'code' => 'evmchains',
+        ]));
     }
 }

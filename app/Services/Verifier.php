@@ -11,6 +11,7 @@ use BeycanPress\CryptoPayLite\Models\AbstractTransaction;
 // Types
 use MultipleChain\Enums\AssetDirection;
 use MultipleChain\Enums\TransactionStatus;
+use MultipleChain\Interfaces\Models\TokenTransactionInterface;
 use BeycanPress\CryptoPayLite\Types\Data\PaymentDataType;
 use BeycanPress\CryptoPayLite\Types\Transaction\TransactionType;
 use BeycanPress\CryptoPayLite\Types\Enums\TransactionStatus as Status;
@@ -72,10 +73,31 @@ class Verifier
     {
         Helpers::debug('Verifying transaction...', 'INFO', $transaction->forDebug());
 
+        // Set only by create-transaction when the amount is one this server
+        // calculated. Records without it (forged ones, or ones created before
+        // this check existed) are never completed automatically.
+        if (true !== $transaction->getParams()->get('amountVerified')) {
+            throw new \Exception(
+                'The payment amount was not verified by the server, check this transaction manually.'
+            );
+        }
+
+        // The stored network and currency came from the browser. Verify against
+        // the site's own network (its RPC URL) and the site's own currency.
+        if (!$network = Helpers::resolveNetwork($transaction->getNetwork())) {
+            throw new \Exception('The network of this transaction is not active on this site.');
+        }
+
+        $transaction->setNetwork($network);
+
         $order = $transaction->getOrder();
         $amount = $order->getPaymentAmount();
-        $currency = $order->getPaymentCurrency();
-        $network = $transaction->getNetwork();
+        $paymentCurrency = $order->getPaymentCurrency();
+
+        if (!$paymentCurrency || !$currency = Helpers::resolveCurrency($network, $paymentCurrency)) {
+            throw new \Exception('The currency of this transaction is not active on this network.');
+        }
+
         $transactionHash = $transaction->getHash();
         $provider = Helpers::getProvider($transaction);
         $receiver = $transaction->getAddresses()->getReceiver();
@@ -89,6 +111,15 @@ class Verifier
 
         if (TransactionStatus::PENDING == $transaction->getStatus()) {
             return null;
+        }
+
+        // The EVM token transfer check does not look at which token moved, so
+        // a transfer of any token with the same amount would pass without this.
+        if (
+            $transaction instanceof TokenTransactionInterface &&
+            strtolower($transaction->getAddress()) !== strtolower((string) $currency->getAddress())
+        ) {
+            return false;
         }
 
         $verificationStatus = $transaction->verifyTransfer(

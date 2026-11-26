@@ -69,6 +69,18 @@ class Payment
     }
 
     /**
+     * WordPress resets the current user inside a REST request without a nonce,
+     * so the REST API passes the user it captured before that.
+     * @param int $userId
+     * @return self
+     */
+    public function setUserId(int $userId): self
+    {
+        $this->data->setUserId($userId);
+        return $this;
+    }
+
+    /**
      * @param OrderType $order
      * @return self
      */
@@ -255,6 +267,9 @@ class Payment
             // init data
             $receiver = Helpers::getReceiver($this->data);
             $blockConfirmationCount = Helpers::getBlockConfirmationCount($network->getCode());
+
+            // create-transaction accepts only an amount handed out here
+            Helpers::rememberPaymentAmount($this->data);
 
             // just for pretty
             $order = $this->data->getOrder();

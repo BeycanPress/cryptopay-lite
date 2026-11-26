@@ -139,6 +139,10 @@ class RestAPI extends BaseAPI
                 $this->paymentData->setDynamicData(
                     DynamicDataType::fromObject($this->getObjectParam('dynamicData'))
                 );
+
+                if (!is_null($this->request->getParam('network'))) {
+                    $this->resolveNetworkAndCurrency();
+                }
             } catch (\Exception $e) {
                 Helpers::debug($e->getMessage(), 'ERROR', $e);
                 Response::error($e->getMessage(), 'INT100');
@@ -146,6 +150,35 @@ class RestAPI extends BaseAPI
         }
 
         return $result;
+    }
+
+    /**
+     * The network and the payment currency in the request are replaced with the
+     * ones this site offers. A request naming a network or a currency the site
+     * does not offer is refused.
+     * @return void
+     */
+    private function resolveNetworkAndCurrency(): void
+    {
+        $network = Helpers::resolveNetwork($this->paymentData->getNetwork());
+
+        if (is_null($network)) {
+            Response::error($this->getErrorMessage('NNF100'), 'NNF100');
+        }
+
+        $this->paymentData->setNetwork($network);
+
+        $order = $this->paymentData->getOrder();
+
+        if ($order->getPaymentCurrency()) {
+            $currency = Helpers::resolveCurrency($network, $order->getPaymentCurrency());
+
+            if (is_null($currency)) {
+                Response::error($this->getErrorMessage('CNF100'), 'CNF100');
+            }
+
+            $order->setPaymentCurrency($currency);
+        }
     }
 
     /**
@@ -157,8 +190,13 @@ class RestAPI extends BaseAPI
     public function initPayment(): void
     {
         try {
+            // The amount to pay is always calculated on this server, an amount
+            // sent by the browser is never carried into the payment.
+            $order = OrderType::fromArray($this->paymentData->getOrder()->toArray(exclude: ['paymentAmount']));
+
             $payment = new Payment($this->paymentData->getAddon());
-            $payment->setOrder($this->paymentData->getOrder());
+            $payment->setUserId($this->currentUserId);
+            $payment->setOrder($order);
             $payment->setParams($this->paymentData->getParams());
             $init = $payment->init($this->paymentData->getNetwork());
             Response::success(null, $init->prepareForJsSide());
@@ -178,8 +216,12 @@ class RestAPI extends BaseAPI
         $this->paymentData->setProcess(Process::CREATE_TRANSACTION);
 
         if ($this->paymentData->getModel() instanceof AbstractTransaction) {
-            // check hash
-            if (!$this->paymentData->getHash()) {
+            // check hash, network and currency (network and currency are resolved in the middleware)
+            if (
+                !$this->paymentData->getHash() ||
+                is_null($this->request->getParam('network')) ||
+                !$this->paymentData->getOrder()->getPaymentCurrency()
+            ) {
                 Response::badRequest($this->getErrorMessage('IDE100'), 'IDE100', ['redirect' => 'reload']);
             }
 
@@ -196,6 +238,20 @@ class RestAPI extends BaseAPI
 
             Helpers::debug('Create transaction filters after', 'INFO', $this->paymentData->forDebug());
 
+            // The payment is already on-chain at this point, so the record is
+            // always kept. But only an amount this server handed out for this
+            // order total, network and currency can ever complete the order;
+            // anything else is recorded as failed. The flag is set here only,
+            // whatever the request sent under the same name is overwritten.
+            $amountVerified = Helpers::isRememberedPaymentAmount($this->paymentData);
+            $this->paymentData->getParams()->set('amountVerified', $amountVerified);
+
+            if (!$amountVerified) {
+                $this->paymentData->setStatus(false);
+                $this->paymentData->getParams()->set('failedReason', $this->getErrorMessage('PAV100'));
+                Helpers::debug('Payment amount not verified', 'ERROR', $this->paymentData->forDebug());
+            }
+
             // get receiver address
             $receiver = Helpers::getReceiver($this->paymentData);
 
@@ -203,7 +259,7 @@ class RestAPI extends BaseAPI
                 'userId' => $this->currentUserId,
                 'updatedAt' => current_time('mysql'),
                 'createdAt' => current_time('mysql'),
-                'status' => Status::PROCESSING->getValue(),
+                'status' => $amountVerified ? Status::PROCESSING->getValue() : Status::FAILED->getValue(),
                 'hash' => $this->paymentData->getHash(),
                 'testnet' => Helpers::getTestnetStatus(),
                 'orderId' => $this->paymentData->getOrder()->getId(),
@@ -219,6 +275,17 @@ class RestAPI extends BaseAPI
                     'dbError' => $this->paymentData->getModel()->getError()
                 ]);
                 Response::error($this->paymentData->getModel()->getError(), 'INT100', ['redirect' => 'reload']);
+            }
+
+            // let the integration mark its order as failed
+            if (!$amountVerified) {
+                Hook::callAction('payment_finished', $this->paymentData);
+                Hook::callAction('payment_finished_' . $this->addon, $this->paymentData);
+
+                $urls = Hook::callFilter('payment_redirect_urls_' . $this->addon, $this->paymentData);
+                $redirect = is_array($urls) && isset($urls['failed']) ? $urls['failed'] : 'reload';
+
+                Response::error($this->getErrorMessage('PAV100'), 'PAV100', ['redirect' => $redirect]);
             }
 
             Hook::callAction('payment_started', $this->paymentData);
@@ -256,6 +323,25 @@ class RestAPI extends BaseAPI
             if (!$transaction = $this->paymentData->getModel()->getTransactionByHash($this->paymentData->getHash())) {
                 Response::error($this->getErrorMessage('TNF101'), 'TNF101', ['redirect' => 'reload']);
             }
+
+            // A record is finished only once. A hash that has already been
+            // decided cannot be sent again to complete another order.
+            if (!in_array($transaction->getStatus(), [Status::PROCESSING, Status::PENDING], true)) {
+                if (Status::VERIFIED === $transaction->getStatus()) {
+                    $msg = esc_html__('Payment completed successfully', 'cryptopay');
+                    $msg = Hook::callFilter('payment_success_message_' . $this->addon, $msg);
+                    Response::success($msg, ['redirect' => 'reload']);
+                }
+
+                Response::error($this->getErrorMessage('PFE100'), 'PFE100', ['redirect' => 'reload']);
+            }
+
+            // Only what was recorded when the transaction was created counts:
+            // the order, network and params sent with this request are ignored.
+            $this->paymentData->setOrder($transaction->getOrder());
+            $this->paymentData->setParams($transaction->getParams());
+            $this->paymentData->setNetwork($transaction->getNetwork());
+            $this->paymentData->setUserId($transaction->getUserId());
 
             $failedMessage = $this->getErrorMessage('PFE100');
 
@@ -308,10 +394,21 @@ class RestAPI extends BaseAPI
      */
     public function setReminderEmail(): void
     {
-        $email = $this->request->getParam('email');
+        $email = sanitize_email((string) $this->request->getParam('email'));
 
-        if (!$email) {
+        if (!is_email($email)) {
             Response::error(esc_html__('Please enter a valid email!', 'cryptopay'), 'GNR101');
+        }
+
+        if (!$this->paymentData->getModel() instanceof AbstractTransaction) {
+            Response::error($this->getErrorMessage('MOD100'), 'MOD100');
+        }
+
+        // only a payment still waiting for the blockchain can get a reminder
+        $transaction = $this->paymentData->getModel()->getTransactionByHash((string) $this->paymentData->getHash());
+
+        if (!$transaction || !in_array($transaction->getStatus(), [Status::PROCESSING, Status::PENDING], true)) {
+            Response::error($this->getErrorMessage('TNF101'), 'TNF101');
         }
 
         Helpers::debug('Added reminder email', 'INFO', [
@@ -320,7 +417,6 @@ class RestAPI extends BaseAPI
 
         $this->paymentData->getModel()->update([
             'reminderEmail' => $email,
-            'userId' => $this->currentUserId,
             'updatedAt' => current_time('mysql'),
             'status' => Status::PENDING->getValue()
         ], [
@@ -339,7 +435,10 @@ class RestAPI extends BaseAPI
     {
         try {
             Helpers::debug('Currency converting', 'INFO', $this->paymentData->forDebug());
-            Response::success(null, Converter::convert($this->paymentData));
+            $paymentAmount = Converter::convert($this->paymentData);
+            $this->paymentData->getOrder()->setPaymentAmount($paymentAmount);
+            Helpers::rememberPaymentAmount($this->paymentData);
+            Response::success(null, $paymentAmount);
         } catch (\Exception $e) {
             Helpers::debug($e->getMessage(), 'ERROR', $e);
             Response::error($this->getErrorMessage('CCE101'), 'CCE101');
@@ -369,9 +468,7 @@ class RestAPI extends BaseAPI
             }
         } catch (\Throwable $th) {
             Helpers::debug($th->getMessage(), 'ERROR', $th);
-            Response::error($th->getMessage(), 'ERR', [
-                $th->getTrace()
-            ]);
+            Response::error($th->getMessage(), 'ERR');
         }
 
         Response::success();
@@ -409,6 +506,10 @@ class RestAPI extends BaseAPI
             'PFE100' => esc_html__('Payment not verified via Blockchain', 'cryptopay'),
             'PFE101' => esc_html__('Payment not verified via Blockchain - Because reason: %s', 'cryptopay'),
             'PFE102' => esc_html__('Redirect links cannot found!', 'cryptopay'),
+            'NNF100' => esc_html__('This network is not available!', 'cryptopay'),
+            'CNF100' => esc_html__('This currency is not available on the selected network!', 'cryptopay'),
+            // @phpcs:ignore
+            'PAV100' => esc_html__('The payment amount could not be verified, so your order was not completed. Please contact the site administrator with your transaction hash.', 'cryptopay'),
             // @phpcs:ignore
             'CCE101' => esc_html__('There was a problem converting currency! Make sure your currency value is available in the relevant API or you define a custom value for your currency.', 'cryptopay'),
         ];

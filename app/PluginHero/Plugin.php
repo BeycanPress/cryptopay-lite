@@ -102,6 +102,10 @@ abstract class Plugin
      */
     public function bpDismissNotice(): void
     {
+        if (!current_user_can('manage_options')) {
+            wp_die();
+        }
+
         if (isset($_POST['id'])) {
             $dismissed = get_option('bp_dismissed_notices', []);
             $dismissed[] = sanitize_text_field($_POST['id']);

@@ -7,6 +7,7 @@ namespace BeycanPress\CryptoPayLite;
 // Classes
 use BeycanPress\CryptoPayLite\PluginHero\Hook;
 use BeycanPress\CryptoPayLite\Settings\Settings;
+use BeycanPress\CryptoPayLite\Settings\EvmChains;
 use MultipleChain\EvmChains\Models\Transaction;
 use MultipleChain\EvmChains\Models\CoinTransaction;
 use MultipleChain\EvmChains\Models\TokenTransaction;
@@ -303,6 +304,129 @@ class Helpers extends PhHelpers
         $receiver = Hook::callFilter('receiver', $receiver, $data);
         $receiver = Hook::callFilter('receiver_' . $data->getAddon(), $receiver, $data);
         return Hook::callFilter('receiver_' . $data->getNetwork()->getCode(), $receiver, $data);
+    }
+
+    /**
+     * Finds the network a request names among the networks this site offers.
+     * Only the code and the id are taken from the request; the RPC URL and the
+     * currencies come from EvmChains, so a request can never point the
+     * verifier at a node or a chain of its own.
+     * @param NetworkType $network
+     * @return NetworkType|null
+     */
+    public static function resolveNetwork(NetworkType $network): ?NetworkType
+    {
+        try {
+            $code = $network->getCode();
+        } catch (\Throwable $th) {
+            return null;
+        }
+
+        if ('evmchains' !== $code || is_null($network->getId())) {
+            return null;
+        }
+
+        return EvmChains::getActiveNetwork($network->getId());
+    }
+
+    /**
+     * Finds the currency a request names among the currencies of a network
+     * resolved by resolveNetwork(). A token is matched by its address, a coin
+     * by its symbol.
+     * @param NetworkType $network
+     * @param CurrencyType $currency
+     * @return CurrencyType|null
+     */
+    public static function resolveCurrency(NetworkType $network, CurrencyType $currency): ?CurrencyType
+    {
+        try {
+            $symbol = strtoupper($currency->getSymbol());
+        } catch (\Throwable $th) {
+            return null;
+        }
+
+        $address = $currency->getAddress() ? strtolower($currency->getAddress()) : null;
+
+        /** @var CurrencyType $siteCurrency */
+        foreach ($network->getCurrencies()->all() as $siteCurrency) {
+            $siteAddress = $siteCurrency->getAddress() ? strtolower($siteCurrency->getAddress()) : null;
+
+            if ($siteAddress !== $address) {
+                continue;
+            }
+
+            if (is_null($address) && strtoupper($siteCurrency->getSymbol()) !== $symbol) {
+                continue;
+            }
+
+            $resolved = clone $siteCurrency;
+
+            // Token decimals are not in the list. They are only used to display
+            // amounts, so the value the wallet read is kept.
+            $decimals = $currency->getDecimals();
+            if (is_null($resolved->getDecimals()) && is_int($decimals) && $decimals >= 0 && $decimals <= 36) {
+                $resolved->setDecimals($decimals);
+            }
+
+            return $resolved;
+        }
+
+        return null;
+    }
+
+    /**
+     * Payment amounts are calculated on this server (init and currency
+     * converter) and then travel through the browser. Each one is remembered
+     * here, so create-transaction accepts only an amount this server handed out
+     * for the same order total, network and currency.
+     * @param PaymentDataType $data
+     * @return void
+     */
+    public static function rememberPaymentAmount(PaymentDataType $data): void
+    {
+        if ($key = self::getPaymentAmountKey($data)) {
+            set_transient($key, 1, 2 * HOUR_IN_SECONDS);
+        }
+    }
+
+    /**
+     * @param PaymentDataType $data
+     * @return bool
+     */
+    public static function isRememberedPaymentAmount(PaymentDataType $data): bool
+    {
+        $key = self::getPaymentAmountKey($data);
+        return $key && get_transient($key);
+    }
+
+    /**
+     * @param PaymentDataType $data
+     * @return string|null
+     */
+    private static function getPaymentAmountKey(PaymentDataType $data): ?string
+    {
+        try {
+            $order = $data->getOrder();
+            $network = $data->getNetwork();
+            $currency = $order->getPaymentCurrency();
+
+            if (is_null($currency) || !$order->getPaymentAmount()) {
+                return null;
+            }
+
+            return 'cpl_amount_' . md5(implode('|', [
+                $data->getAddon(),
+                $network->getCode(),
+                (string) $network->getId(),
+                strtoupper($currency->getSymbol()),
+                strtolower((string) $currency->getAddress()),
+                strtoupper($order->getCurrency()),
+                (string) round($order->getAmount(), 8),
+                (string) round($order->getPaymentAmount(), 10),
+            ]));
+        } catch (\Throwable $th) {
+            return null;
+        }
     }
 
     /**

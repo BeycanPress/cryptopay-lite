@@ -128,11 +128,14 @@ trait Feedback
                 });
                 add_action('admin_footer', function () use ($wpOrgSlug): void {
                     $slug = self::getPluginSlug(self::getProp('pluginFile'));
+                    $siteInfos = self::getSiteInfos();
+                    // the REST nonce lets the endpoint below see the logged-in admin
+                    $siteInfos['apiUrl'] = add_query_arg('_wpnonce', wp_create_nonce('wp_rest'), $siteInfos['apiUrl']);
                     self::echoTemplate('feedback', array_merge([
                         'slug' => $slug,
                         'wpOrgSlug' => $wpOrgSlug,
                         'hidePremiumVersionReason' => self::getProp('hidePremiumVersionReason', false),
-                    ], self::getSiteInfos()));
+                    ], $siteInfos));
                 });
             }
 
@@ -156,7 +159,7 @@ trait Feedback
             register_rest_route(self::getProp('pluginKey') . '-deactivation', 'deactivate', [
                 'callback' => fn() => self::sendDeactivationInfoApiReal(),
                 'methods' => ['POST'],
-                'permission_callback' => '__return_true'
+                'permission_callback' => fn() => current_user_can('activate_plugins')
             ]);
         });
     }
