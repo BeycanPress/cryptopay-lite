@@ -85,7 +85,10 @@ class PendingReminders extends Page
         ->setSortableColumns(['createdAt'])
         ->addHooks([
             'addon' => function ($tx) {
-                return $tx->params->addon;
+                return esc_html($tx->params->addon);
+            },
+            'reminderEmail' => function ($tx) {
+                return esc_html((string) ($tx->reminderEmail ?? ''));
             },
             'hash' => function ($tx) {
                 try {
@@ -97,18 +100,21 @@ class PendingReminders extends Page
                             'url' => $transactionUrl
                         ]);
                     }
-                } catch (\Exception $e) {
+                } catch (\Throwable $th) {
                 }
 
-                return $tx->hash;
+                return esc_html($tx->hash);
             },
             'network' => function ($tx) {
-                return $tx->network->name;
+                return esc_html($tx->network->name ?? '');
             },
             'amount' => function ($tx) {
-                $currency = $tx->order->paymentCurrency;
-                $amount = Helpers::toString($tx->order->paymentAmount, $currency->decimals);
-                return esc_html($amount . " " . $currency->symbol);
+                // records written from request data may miss these
+                $amount = Helpers::toString(
+                    (float) ($tx->order->paymentAmount ?? 0),
+                    (int) ($tx->order->paymentCurrency->decimals ?? 18)
+                );
+                return esc_html($amount . " " . ($tx->order->paymentCurrency->symbol ?? ''));
             },
             'status' => function ($tx) {
                 return Helpers::view('components/status', [

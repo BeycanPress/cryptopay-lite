@@ -97,7 +97,7 @@ class Loader extends PluginHero\Plugin
             new Pages\Integrations();
             new Pages\PendingReminders();
 
-            if (file_exists(Helpers::getProp('pluginDir') . '/debug.log')) {
+            if (file_exists(Helpers::getLogFilePath())) {
                 new Pages\DebugLogs();
             }
             new Settings\Settings();

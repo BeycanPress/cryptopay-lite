@@ -92,10 +92,16 @@ class TransactionPage extends Page
             return;
         }
 
-        $code = isset($_GET['code']) ? $_GET['code'] : 'all';
+        $code = isset($_GET['code']) ? sanitize_text_field($_GET['code']) : 'all';
         $status = isset($_GET['status']) ? sanitize_text_field($_GET['status']) : null;
 
-        if (isset($_GET['id']) && $this->model->delete(['id' => absint($_GET['id'])])) {
+        // a delete link works only with its own nonce, so another site cannot
+        // make a logged-in admin delete records by sending them a link
+        if (
+            isset($_GET['id']) &&
+            wp_verify_nonce(sanitize_text_field($_GET['_wpnonce'] ?? ''), 'cpl_delete_tx_' . absint($_GET['id'])) &&
+            $this->model->delete(['id' => absint($_GET['id'])])
+        ) {
             Helpers::notice(esc_html__('Successfully deleted!', 'cryptopay'), 'success', true);
         }
 
@@ -148,37 +154,40 @@ class TransactionPage extends Page
                 } catch (\Throwable $th) {
                 }
 
-                return $tx->hash;
+                return esc_html($tx->hash);
             },
             'network' => function ($tx) {
-                return $tx->network->name;
+                return esc_html($tx->network->name ?? '');
             },
             'amount' => function ($tx) {
-                $currency = $tx->order->paymentCurrency;
-                $amount = Helpers::toString($tx->order->paymentAmount, $currency->decimals);
+                // records written from request data may miss these
+                $symbol = (string) ($tx->order->paymentCurrency->symbol ?? '');
+                $decimals = (int) ($tx->order->paymentCurrency->decimals ?? 18);
+                $paymentAmount = (float) ($tx->order->paymentAmount ?? 0);
+                $amount = Helpers::toString($paymentAmount, $decimals);
 
                 if (isset($tx->order->discountRate)) {
                     $realAmount = Helpers::fromPercent(
-                        $tx->order->paymentAmount,
-                        $tx->order->discountRate,
-                        $currency->decimals
+                        $paymentAmount,
+                        (float) $tx->order->discountRate,
+                        $decimals
                     );
                 }
 
                 if (isset($realAmount)) {
                     $result = esc_html(
-                        __('Discounted amount: ', 'cryptopay') . $amount . " " . $currency->symbol
+                        __('Discounted amount: ', 'cryptopay') . $amount . " " . $symbol
                     ) . CPL_BR2;
 
                     $result .= esc_html(
-                        __('Real amount: ', 'cryptopay') . $realAmount . " " . $currency->symbol
+                        __('Real amount: ', 'cryptopay') . $realAmount . " " . $symbol
                     ) . CPL_BR2;
 
                     $result .= esc_html(__('Discount rate: ', 'cryptopay') . $tx->order->discountRate . "%");
 
                     return $result;
                 } else {
-                    return esc_html($amount . " " . $currency->symbol);
+                    return esc_html($amount . " " . $symbol);
                 }
             },
             'status' => function ($tx) {
@@ -188,12 +197,14 @@ class TransactionPage extends Page
 
                 if (isset($tx->params->sanction)) {
                     $result .= CPL_BR2 . esc_html__('Sanctions source: ', 'cryptopay');
-                    $result .= $tx->params->sanction->source .  ' with ' . $tx->params->sanction->api . ' API';
+                    $result .= esc_html(
+                        ($tx->params->sanction->source ?? '') . ' with ' . ($tx->params->sanction->api ?? '') . ' API'
+                    );
                 }
 
                 if (isset($tx->params->failedReason) && $tx->status == Status::FAILED->getValue()) {
                     $result .= CPL_BR2 . esc_html__('Failed reason: ', 'cryptopay');
-                    $result .= $tx->params->failedReason;
+                    $result .= esc_html((string) $tx->params->failedReason);
                 }
 
                 return $result;
@@ -206,8 +217,8 @@ class TransactionPage extends Page
                 if (isset($tx->addresses->sender) || isset($tx->addresses->receiver)) {
                     $sender = $tx->addresses->sender ?? esc_html__('Pending...', 'cryptopay');
                     $receiver = $tx->addresses->receiver ?? esc_html__('Pending...', 'cryptopay');
-                    $sender = esc_html__('Sender: ', 'cryptopay') . $sender;
-                    $receiver = esc_html__('Receiver: ', 'cryptopay') . $receiver;
+                    $sender = esc_html__('Sender: ', 'cryptopay') . esc_html((string) $sender);
+                    $receiver = esc_html__('Receiver: ', 'cryptopay') . esc_html((string) $receiver);
                 } else {
                     $sender = esc_html__('Sender: ', 'cryptopay') . esc_html__('Not found!', 'cryptopay');
                     $receiver = esc_html__('Receiver: ', 'cryptopay') . esc_html__('Not found!', 'cryptopay');
@@ -242,7 +253,10 @@ class TransactionPage extends Page
                     return '';
                 };
                 return Helpers::view('components/delete', [
-                    'url' => Helpers::getCurrentUrl() . '&id=' . $tx->id
+                    'url' => wp_nonce_url(
+                        add_query_arg('id', $tx->id, remove_query_arg(['id', '_wpnonce'], Helpers::getCurrentUrl())),
+                        'cpl_delete_tx_' . $tx->id
+                    )
                 ]);
             }
         ], $this->hooks))

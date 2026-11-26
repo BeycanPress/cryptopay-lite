@@ -226,31 +226,23 @@ abstract class AbstractTransaction extends AbstractModel
      */
     public function search(string $text, array $params = []): array
     {
-        $predicates = '';
-        $pleaceholders = ['%s'];
-        $parameters = ['%' . $this->db->esc_like($text) . '%'];
-        if (!empty($params)) {
-            $i = 1;
-            foreach ($params as $key => $value) {
-                $pleaceholder = '%' . $i . '$s';
-                $predicates .= " AND {$key} = '$pleaceholder'";
-                $pleaceholders[] = $pleaceholder;
-                $parameters[] = $value;
-                $i++;
+        // every value goes through prepare(), and only plain column names are used
+        $like = '%' . $this->db->esc_like($text) . '%';
+        $where = '(hash LIKE %s OR orderId LIKE %s OR userId LIKE %s OR network LIKE %s OR addresses LIKE %s)';
+        $values = array_fill(0, 5, $like);
+
+        foreach ($params as $key => $value) {
+            if (!is_string($key) || !preg_match('/^[A-Za-z_]+$/', $key)) {
+                continue;
             }
+
+            $where .= " AND {$key} = %s";
+            $values[] = (string) $value;
         }
 
-        $rawTransactions = $this->getResults(str_ireplace(
-            $pleaceholders,
-            $parameters,
-            "SELECT * FROM {$this->tableName} 
-            WHERE (hash LIKE '%s' 
-            OR orderId LIKE '%s'
-            OR userId LIKE '%s' 
-            OR network LIKE '%s'
-            OR addresses LIKE '%s')
-            " . $predicates . "
-            ORDER BY id DESC"
+        $rawTransactions = $this->getResults($this->prepare(
+            "SELECT * FROM {$this->tableName} WHERE {$where} ORDER BY id DESC",
+            ...$values
         ));
 
         $transactions = new TransactionsType();
@@ -260,18 +252,10 @@ abstract class AbstractTransaction extends AbstractModel
 
         return [
             'transactions' => $transactions,
-            'count' => (int) $this->getVar(str_ireplace(
-                $pleaceholders,
-                $parameters,
-                "SELECT COUNT(id) FROM {$this->tableName} 
-                WHERE (hash LIKE '%s' 
-                OR orderId LIKE '%s'
-                OR userId LIKE '%s' 
-                OR network LIKE '%s'
-                OR addresses LIKE '%s')
-                " . $predicates . "
-                ORDER BY id DESC"
-            )) ?? 0
+            'count' => (int) $this->getVar($this->prepare(
+                "SELECT COUNT(id) FROM {$this->tableName} WHERE {$where}",
+                ...$values
+            ))
         ];
     }
 

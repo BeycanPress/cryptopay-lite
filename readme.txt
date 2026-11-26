@@ -172,6 +172,9 @@ Yes, our plugin comes with WooCommerce crypto payment gateway support by default
 * Security: Instant payments are refused while the setting is off, and the product and quantity are validated
 * Security: An existing order can be paid only while it awaits payment and only by its own customer
 * Security: Permission checks for the deactivation feedback and notice endpoints, and no internal details in error responses
+* Security: The transaction lists escape stored data, the transaction search is safe against SQL injection, and deleting records or logs needs a nonce
+* Security: The debug log moved out of the plugin folder into a protected uploads folder
+* Fixed: The transaction list no longer breaks on records without currency decimals
 * Note: Payments started before 2.4.1 and still waiting are not completed automatically. Check them in the transaction list
 
 = 2.4.0 =
