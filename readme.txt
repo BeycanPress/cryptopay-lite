@@ -175,6 +175,7 @@ Yes, our plugin comes with WooCommerce crypto payment gateway support by default
 * Security: The transaction lists escape stored data, the transaction search is safe against SQL injection, and deleting records or logs needs a nonce
 * Security: The debug log moved out of the plugin folder into a protected uploads folder
 * Fixed: The transaction list no longer breaks on records without currency decimals
+* Fixed: A payment still waiting for blockchain confirmation was marked as failed. It is now left to the verifier, which also checks payments made without a reminder e-mail
 * Note: Payments started before 2.4.1 and still waiting are not completed automatically. Check them in the transaction list
 
 = 2.4.0 =

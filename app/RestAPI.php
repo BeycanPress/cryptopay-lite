@@ -362,6 +362,28 @@ class RestAPI extends BaseAPI
 
             Helpers::debug('Payment finished filters after', 'INFO', $this->paymentData->forDebug());
 
+            // Verifier::verifyTransaction() returns null when the blockchain has
+            // not decided yet: the transaction is still pending, or the required
+            // block confirmation count is not reached. That is not a failure.
+            // Leave the record as it is so the verifier can finish the job, and
+            // never mark a real payment as failed because of a timing race.
+            if (is_null($this->paymentData->getStatus())) {
+                Helpers::debug(
+                    'Payment not confirmed yet, leaving transaction to the verifier',
+                    'INFO',
+                    $this->paymentData->forDebug()
+                );
+
+                $urls = Hook::callFilter('payment_redirect_urls_' . $this->addon, $this->paymentData);
+                $redirect = is_array($urls) && isset($urls['failed']) ? $urls['failed'] : 'reload';
+
+                // @phpcs:ignore
+                $msg = esc_html__('Your payment has been received and is waiting for blockchain confirmation. Your order will be updated automatically once it is confirmed.', 'cryptopay');
+                $msg = Hook::callFilter('payment_awaiting_message_' . $this->addon, $msg);
+
+                Response::success($msg, ['redirect' => $redirect]);
+            }
+
             // update transaction
             $this->paymentData->getModel()->updateWithPaymentData($this->paymentData, $transaction);
 

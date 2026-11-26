@@ -156,8 +156,19 @@ class Verifier
         int $userId = 0,
         string $code = 'all'
     ): void {
+        // Records are created as "processing" and only the reminder e-mail
+        // endpoint moves them to "pending", so both have to be verified, or a
+        // buyer who closed the tab without a reminder is never verified. Old
+        // records are left out so the work stays bounded.
         $params = [
-            'status' => Status::PENDING->getValue()
+            ['status', 'IN', [
+                Status::PENDING->getValue(),
+                Status::PROCESSING->getValue(),
+            ]],
+            ['createdAt', '>', date(
+                'Y-m-d H:i:s',
+                strtotime(current_time('mysql')) - (14 * DAY_IN_SECONDS)
+            )],
         ];
 
         if (0 != $userId) {

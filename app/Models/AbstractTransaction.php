@@ -151,7 +151,16 @@ abstract class AbstractTransaction extends AbstractModel
         $data = Hook::callFilter('transaction_update_data', $data, $tx);
 
         $params = $tx->getParams()->merge($data->getParams());
-        $status = $data->getStatus() ? Status::VERIFIED : Status::FAILED;
+
+        // A null status means the blockchain has not given a final answer yet
+        // (transaction still pending, or the required block confirmation count
+        // is not reached). Only true/false are decisions; null must leave the
+        // current status alone so the verifier can try again later.
+        $status = match ($data->getStatus()) {
+            true => Status::VERIFIED,
+            false => Status::FAILED,
+            default => null,
+        };
 
         try {
             $provider = Helpers::getProvider($tx);
@@ -161,18 +170,23 @@ abstract class AbstractTransaction extends AbstractModel
             Helpers::debug('Update with data error', 'ERROR', $th);
         }
 
-        return (bool) $this->update([
+        $updateData = [
             'hash' => $data->getHash(),
             'params' => $params->toJson(),
             'userId' => $data->getUserId(),
-            'status' => $status->getValue(),
             'updatedAt' => current_time('mysql'),
             'order' => $data->getOrder()->toJson(),
             'orderId' => $data->getOrder()->getId(),
             'code' => $data->getNetwork()->getCode(),
             'network' => $data->getNetwork()->toJson(),
             'addresses' => $tx->getAddresses()->toJson(),
-        ], [
+        ];
+
+        if (!is_null($status)) {
+            $updateData['status'] = $status->getValue();
+        }
+
+        return (bool) $this->update($updateData, [
             'hash' => $data->getHash()
         ]);
     }
