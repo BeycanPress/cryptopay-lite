@@ -9,3 +9,8 @@ phpcs.xml
 gulpfile.mjs
 package.json
 package-lock.json
+/vendor/*/*/docker
+/vendor/*/*/test
+/vendor/*/*/tests
+/vendor/*/*/examples
+/vendor/*/*/benchmarks

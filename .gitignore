@@ -1,5 +1,11 @@
 debug.log
 node_modules
 .DS_Store
-# dev script of web3p (fetches from the internet and writes files when requested over HTTP)
-vendor/web3p/web3.php/docker/
+# Dev folders of vendor packages: not needed at runtime, and some run code when requested over
+# HTTP (web3p's docker/php/composer-setup.php fetches and writes files, ratchet's
+# tests/ab/startServer.php starts a WebSocket server). Kept out after a composer install.
+vendor/*/*/docker/
+vendor/*/*/test/
+vendor/*/*/tests/
+vendor/*/*/examples/
+vendor/*/*/benchmarks/
