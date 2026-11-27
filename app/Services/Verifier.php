@@ -8,6 +8,9 @@ namespace BeycanPress\CryptoPayLite\Services;
 use BeycanPress\CryptoPayLite\Helpers;
 use BeycanPress\CryptoPayLite\PluginHero\Hook;
 use BeycanPress\CryptoPayLite\Models\AbstractTransaction;
+use MultipleChain\Utils\Number;
+use phpseclib\Math\BigInteger;
+use MultipleChain\EvmChains\Assets\Token;
 // Types
 use MultipleChain\Enums\AssetDirection;
 use MultipleChain\Enums\TransactionStatus;
@@ -19,6 +22,12 @@ use BeycanPress\CryptoPayLite\Types\Enums\PaymentDataProcess as Process;
 
 class Verifier
 {
+    /**
+     * Topic of the ERC-20 Transfer(address,address,uint256) event.
+     * @var string
+     */
+    private const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
     /**
      * @return void
      */
@@ -109,27 +118,42 @@ class Verifier
             $transaction = $provider->coinTransaction($transactionHash);
         }
 
-        if (TransactionStatus::PENDING == $transaction->getStatus()) {
+        $status = $transaction->getStatus();
+
+        if (TransactionStatus::PENDING == $status) {
             return null;
         }
 
-        // The EVM token transfer check does not look at which token moved, so
-        // a transfer of any token with the same amount would pass without this.
-        if (
-            $transaction instanceof TokenTransactionInterface &&
-            strtolower($transaction->getAddress()) !== strtolower((string) $currency->getAddress())
-        ) {
+        // A reverted transaction is mined too, but nothing moved.
+        if (TransactionStatus::CONFIRMED !== $status) {
             return false;
         }
 
-        $verificationStatus = $transaction->verifyTransfer(
-            AssetDirection::INCOMING,
-            $receiver,
-            $amount
-        );
+        if ($transaction instanceof TokenTransactionInterface) {
+            // The EVM token transfer check does not look at which token moved, so
+            // a transfer of any token with the same amount would pass without this.
+            if (strtolower($transaction->getAddress()) !== strtolower((string) $currency->getAddress())) {
+                return false;
+            }
 
-        if (TransactionStatus::CONFIRMED !== $verificationStatus) {
-            return false;
+            // The call data only says what was asked for: approve() has the same
+            // arguments as transfer(). Only the Transfer events the token itself
+            // emitted to the receiver show what moved.
+            $received = self::getReceivedTokenAmount($transaction, (string) $currency->getAddress(), $receiver);
+
+            if ($received != $amount) {
+                return false;
+            }
+        } else {
+            $verificationStatus = $transaction->verifyTransfer(
+                AssetDirection::INCOMING,
+                $receiver,
+                $amount
+            );
+
+            if (TransactionStatus::CONFIRMED !== $verificationStatus) {
+                return false;
+            }
         }
 
         $confirmationCount = Helpers::getBlockConfirmationCount($network->getCode());
@@ -143,6 +167,50 @@ class Verifier
         }
 
         return true;
+    }
+
+    /**
+     * Sums the Transfer events the token contract emitted to the receiver in
+     * the receipt of a successful transaction.
+     * @param TokenTransactionInterface $transaction
+     * @param string $token
+     * @param string $receiver
+     * @return float
+     */
+    private static function getReceivedTokenAmount(
+        TokenTransactionInterface $transaction,
+        string $token,
+        string $receiver
+    ): float {
+        $total = new BigInteger(0);
+        $logs = $transaction->getData()?->receipt?->logs ?? [];
+
+        foreach ((array) $logs as $log) {
+            $log = (object) $log;
+            $topics = array_map('strtolower', array_map('strval', (array) ($log->topics ?? [])));
+            $data = strtolower((string) ($log->data ?? ''));
+
+            if (
+                strtolower((string) ($log->address ?? '')) !== strtolower($token) ||
+                3 !== count($topics) ||
+                self::TRANSFER_TOPIC !== $topics[0] ||
+                !preg_match('/^0x0{24}[0-9a-f]{40}$/', $topics[2]) ||
+                '0x' . substr($topics[2], -40) !== strtolower($receiver) ||
+                !preg_match('/^0x[0-9a-f]{64}$/', $data)
+            ) {
+                continue;
+            }
+
+            $total = $total->add(new BigInteger(substr($data, 2), 16));
+        }
+
+        if ($total->equals(new BigInteger(0))) {
+            return 0.0;
+        }
+
+        $decimals = (new Token($token))->getDecimals();
+
+        return (new Number('0x' . $total->toHex(), $decimals))->toFloat();
     }
 
     /**
