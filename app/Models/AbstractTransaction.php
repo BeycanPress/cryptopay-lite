@@ -163,9 +163,14 @@ abstract class AbstractTransaction extends AbstractModel
         };
 
         try {
-            $provider = Helpers::getProvider($tx);
-            $pTx = $provider->transaction($tx->getHash());
-            $tx->getAddresses()->setSender($pTx->getSigner());
+            // Records created before 2.4.1 store the network the browser sent,
+            // RPC URL included. Only the site's own network is ever contacted.
+            if ($network = Helpers::resolveNetwork($tx->getNetwork())) {
+                $resolvedTx = clone $tx;
+                $resolvedTx->setNetwork($network);
+                $pTx = Helpers::getProvider($resolvedTx)->transaction($tx->getHash());
+                $tx->getAddresses()->setSender($pTx->getSigner());
+            }
         } catch (\Throwable $th) {
             Helpers::debug('Update with data error', 'ERROR', $th);
         }
