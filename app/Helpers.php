@@ -385,9 +385,37 @@ class Helpers extends PhHelpers
     public static function rememberPaymentAmount(PaymentDataType $data): void
     {
         if ($key = self::getPaymentAmountKey($data)) {
+            $quotedAt = get_transient($key);
+
+            // Without an object cache every new quote is two wp_options rows,
+            // and anyone can ask for one, so new quotes are limited per address.
+            if (!$quotedAt && self::isQuoteLimitReached()) {
+                throw new \Exception(esc_html__('Too many payment requests, please try again later.', 'cryptopay'));
+            }
+
             // the time of the first quote, a payment must be made after it
-            set_transient($key, get_transient($key) ?: time(), 2 * HOUR_IN_SECONDS);
+            set_transient($key, $quotedAt ?: time(), 2 * HOUR_IN_SECONDS);
         }
+    }
+
+    /**
+     * Counts new quotes per client address in a fixed ten minute window.
+     * @return bool
+     */
+    private static function isQuoteLimitReached(): bool
+    {
+        $key = 'cpl_quotes_' . md5((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+        $window = get_transient($key);
+        $window = is_array($window) ? $window : ['count' => 0, 'start' => time()];
+
+        if ($window['count'] >= 60) {
+            return true;
+        }
+
+        $window['count']++;
+        set_transient($key, $window, max(1, $window['start'] + 10 * MINUTE_IN_SECONDS - time()));
+
+        return false;
     }
 
     /**
