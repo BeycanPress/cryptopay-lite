@@ -6,6 +6,7 @@ namespace BeycanPress\CryptoPayLite\Services;
 
 // Classes
 use BeycanPress\CryptoPayLite\Helpers;
+use BeycanPress\CryptoPayLite\Provider;
 use BeycanPress\CryptoPayLite\PluginHero\Hook;
 use BeycanPress\CryptoPayLite\Models\AbstractTransaction;
 use MultipleChain\Utils\Number;
@@ -16,6 +17,8 @@ use MultipleChain\Enums\AssetDirection;
 use MultipleChain\Enums\TransactionStatus;
 use MultipleChain\Interfaces\Models\TokenTransactionInterface;
 use BeycanPress\CryptoPayLite\Types\Data\PaymentDataType;
+use BeycanPress\CryptoPayLite\Types\Network\NetworkType;
+use BeycanPress\CryptoPayLite\Types\Network\CurrencyType;
 use BeycanPress\CryptoPayLite\Types\Transaction\TransactionType;
 use BeycanPress\CryptoPayLite\Types\Enums\TransactionStatus as Status;
 use BeycanPress\CryptoPayLite\Types\Enums\PaymentDataProcess as Process;
@@ -112,6 +115,35 @@ class Verifier
         $receiver = $transaction->getAddresses()->getReceiver();
 
         $receiver = $transaction->getAddresses()->getReceiver();
+
+        try {
+            return self::verifyOnChain($provider, $transactionHash, $currency, $receiver, $amount, $network);
+        } catch (\Throwable $th) {
+            // A timeout, a rate limit or any other failure to reach the node is
+            // not an answer from the chain. The record stays as it is and the
+            // verifier tries again: only the chain can fail a payment.
+            Helpers::debug('Blockchain query failed, will try again', 'ERROR', $th);
+            return null;
+        }
+    }
+
+    /**
+     * @param Provider $provider
+     * @param string $transactionHash
+     * @param CurrencyType $currency
+     * @param string $receiver
+     * @param float $amount
+     * @param NetworkType $network
+     * @return bool|null
+     */
+    private static function verifyOnChain(
+        Provider $provider,
+        string $transactionHash,
+        CurrencyType $currency,
+        string $receiver,
+        float $amount,
+        NetworkType $network
+    ): ?bool {
         if ($currency->getAddress()) {
             $transaction = $provider->tokenTransaction($transactionHash);
         } else {
