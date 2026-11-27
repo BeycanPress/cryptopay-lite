@@ -84,9 +84,10 @@ class Verifier
 
     /**
      * @param TransactionType $transaction
+     * @param AbstractTransaction $model the table of the record
      * @return bool|null
      */
-    public static function verifyTransaction(TransactionType $transaction): ?bool
+    public static function verifyTransaction(TransactionType $transaction, AbstractTransaction $model): ?bool
     {
         Helpers::debug('Verifying transaction...', 'INFO', $transaction->forDebug());
 
@@ -129,7 +130,7 @@ class Verifier
         $age = strtotime(current_time('mysql')) - $transaction->getCreatedAt()->getTimestamp();
 
         try {
-            return self::verifyOnChain(
+            $paid = self::verifyOnChain(
                 $provider,
                 $transactionHash,
                 $currency,
@@ -146,6 +147,21 @@ class Verifier
             Helpers::debug('Blockchain query failed, will try again', 'ERROR', $th);
             return null;
         }
+
+        if (true !== $paid) {
+            return $paid;
+        }
+
+        // Other records may carry this hash; the transaction pays one of them.
+        $claimed = Helpers::claimTransactionHash($transaction, $model);
+
+        if (false === $claimed) {
+            throw new \Exception(
+                'This transaction pays another payment record (verified first or quoted earlier), check it manually.'
+            );
+        }
+
+        return $claimed;
     }
 
     /**
@@ -372,7 +388,7 @@ class Verifier
                 // rejected, so the integration hears about it and can release
                 // the order instead of leaving it waiting forever.
                 try {
-                    $paymentData->setStatus(self::verifyTransaction($transaction));
+                    $paymentData->setStatus(self::verifyTransaction($transaction, $model));
                 } catch (\Throwable $e) {
                     $paymentData->setStatus(false);
                     $paymentData->getParams()->set('failedReason', $e->getMessage());
@@ -381,7 +397,7 @@ class Verifier
 
                 // if status is null (because transaction not validated yet), continue
                 if (is_null($paymentData->getStatus())) {
-                    $model->update(['updatedAt' => current_time('mysql')], ['hash' => $transaction->getHash()]);
+                    $model->update(['updatedAt' => current_time('mysql')], ['id' => $transaction->getId()]);
                     continue;
                 }
 

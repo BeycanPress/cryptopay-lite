@@ -20,6 +20,7 @@ use BeycanPress\CryptoPayLite\Types\Data\PaymentDataType;
 use BeycanPress\CryptoPayLite\Types\Data\DynamicDataType;
 use BeycanPress\CryptoPayLite\Types\Transaction\ParamsType;
 use BeycanPress\CryptoPayLite\Types\Transaction\AddressesType;
+use BeycanPress\CryptoPayLite\Types\Transaction\TransactionType;
 use BeycanPress\CryptoPayLite\Types\Enums\TransactionStatus as Status;
 use BeycanPress\CryptoPayLite\Types\Enums\PaymentDataProcess as Process;
 // Exceptions
@@ -265,7 +266,10 @@ class RestAPI extends BaseAPI
                 Response::badRequest($this->getErrorMessage('IDE100'), 'IDE100', ['redirect' => 'reload']);
             }
 
-            // check transaction exists, in any addon's table or in the used hash ledger
+            // A transaction that has paid a record is refused. Other records
+            // with this hash do not block this one: whoever saw the transaction
+            // may have posted it for his own order first. The record it pays is
+            // decided when it is verified (Helpers::claimTransactionHash).
             if (Helpers::isUsedTransactionHash($this->paymentData->getHash())) {
                 Response::error($this->getErrorMessage('TAE101'), 'TAE101', ['redirect' => 'reload']);
             }
@@ -277,6 +281,13 @@ class RestAPI extends BaseAPI
             $this->paymentData = Hook::callFilter('before_payment_started_' . $this->addon, $this->paymentData);
 
             Helpers::debug('Create transaction filters after', 'INFO', $this->paymentData->forDebug());
+
+            // the same transaction twice for one order is a repeated request
+            $orderId = $this->paymentData->getOrder()->getId();
+            $hashAndOrder = ['hash' => $this->paymentData->getHash(), 'orderId' => $orderId];
+            if ($orderId && $this->paymentData->getModel()->findOneBy($hashAndOrder)) {
+                Response::error($this->getErrorMessage('TAE101'), 'TAE101', ['redirect' => 'reload']);
+            }
 
             // The payment is already on-chain at this point, so the record is
             // always kept. But only an amount this server quoted to this
@@ -323,8 +334,6 @@ class RestAPI extends BaseAPI
                 ]);
                 Response::error($this->paymentData->getModel()->getError(), 'INT100', ['redirect' => 'reload']);
             }
-
-            Helpers::markTransactionHashUsed($this->paymentData->getHash());
 
             if ($amountVerified) {
                 Helpers::consumeQuote($quote['key']);
@@ -373,7 +382,7 @@ class RestAPI extends BaseAPI
             }
 
             // check transaction exists
-            if (!$transaction = $this->paymentData->getModel()->getTransactionByHash($this->paymentData->getHash())) {
+            if (!$transaction = $this->getRequestTransaction()) {
                 Response::error($this->getErrorMessage('TNF101'), 'TNF101', ['redirect' => 'reload']);
             }
 
@@ -399,7 +408,9 @@ class RestAPI extends BaseAPI
             $failedMessage = $this->getErrorMessage('PFE100');
 
             try {
-                $this->paymentData->setStatus(Verifier::verifyTransaction($transaction));
+                $this->paymentData->setStatus(
+                    Verifier::verifyTransaction($transaction, $this->paymentData->getModel())
+                );
             } catch (\Throwable $e) {
                 $this->paymentData->setStatus(false);
                 $failedMessage = sprintf($this->getErrorMessage('PFE101'), $e->getMessage());
@@ -480,7 +491,7 @@ class RestAPI extends BaseAPI
         }
 
         // only a payment still waiting for the blockchain can get a reminder
-        $transaction = $this->paymentData->getModel()->getTransactionByHash((string) $this->paymentData->getHash());
+        $transaction = $this->getRequestTransaction();
 
         if (!$transaction || !in_array($transaction->getStatus(), [Status::PROCESSING, Status::PENDING], true)) {
             Response::error($this->getErrorMessage('TNF101'), 'TNF101');
@@ -495,10 +506,26 @@ class RestAPI extends BaseAPI
             'updatedAt' => current_time('mysql'),
             'status' => Status::PENDING->getValue()
         ], [
-            'hash' => $this->paymentData->getHash()
+            'id' => $transaction->getId()
         ]);
 
         Response::success(esc_html__("Reminder email set successfully!", 'cryptopay'));
+    }
+
+    /**
+     * Several records may carry one hash, so the request's order picks the
+     * record: the payment page sends the order it pays, or the one that
+     * create-transaction made for it.
+     * @return TransactionType|null
+     */
+    private function getRequestTransaction(): ?TransactionType
+    {
+        $orderId = $this->paymentData->getOrder()->getId() ?: $this->paymentData->getDynamicData()->get('order.id');
+
+        return $this->paymentData->getModel()->getTransactionByHashAndOrderId(
+            (string) $this->paymentData->getHash(),
+            is_numeric($orderId) ? (int) $orderId : null
+        );
     }
 
     /**

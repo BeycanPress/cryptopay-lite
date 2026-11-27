@@ -21,6 +21,7 @@ use BeycanPress\CryptoPayLite\Types\Network\CurrencyType;
 use BeycanPress\CryptoPayLite\Types\Network\NetworkType;
 use BeycanPress\CryptoPayLite\Types\Data\PaymentDataType;
 use BeycanPress\CryptoPayLite\Types\Transaction\TransactionType;
+use BeycanPress\CryptoPayLite\Types\Enums\TransactionStatus as Status;
 // Exceptions
 use BeycanPress\CryptoPayLite\Exceptions\IntegrationRegistryException;
 
@@ -578,20 +579,18 @@ class Helpers extends PhHelpers
     }
 
     /**
-     * A transaction hash pays for one record only. The ledger is kept apart
-     * from the transaction tables, so deleting a record or dropping a table
-     * does not free its hash, and it covers every addon's table.
+     * Whether the transaction has already paid a record, in any addon's table.
      * @param string $hash
      * @return bool
      */
     public static function isUsedTransactionHash(string $hash): bool
     {
-        if (get_option(self::getUsedHashKey($hash))) {
+        if (!is_null(self::getUsedHashClaim($hash))) {
             return true;
         }
 
         foreach (self::getModels() as $model) {
-            if ($model->getTransactionByHash($hash)) {
+            if ($model->findOneBy(['hash' => $hash, 'status' => Status::VERIFIED->getValue()])) {
                 return true;
             }
         }
@@ -600,12 +599,95 @@ class Helpers extends PhHelpers
     }
 
     /**
-     * @param string $hash
-     * @return void
+     * A transaction pays one record only. The record claims its hash in a
+     * ledger when the chain shows that the transaction pays it, not when the
+     * record is made: whoever sees a transaction can post its hash for his own
+     * order first, and that must not block the buyer. The ledger is kept apart
+     * from the transaction tables, so deleting a record or dropping a table
+     * does not free the hash, and it covers every addon's table.
+     *
+     * The transfer's amount was quoted to one buyer at a time, so only a record
+     * with that quote can be paid. When the buyer's record took his quote, the
+     * amount became free and may later be quoted to someone else for the same
+     * transaction: of the records with the same quoted transfer, the earliest
+     * quote wins.
+     * @param TransactionType $transaction verified to pay its quote
+     * @param AbstractTransaction $model the table of the record
+     * @return bool|null true when this record holds the hash, false when another
+     * record does or was quoted the transfer before it, null when the database
+     * did not answer
      */
-    public static function markTransactionHashUsed(string $hash): void
+    public static function claimTransactionHash(TransactionType $transaction, AbstractTransaction $model): ?bool
     {
-        add_option(self::getUsedHashKey($hash), 1, '', false);
+        global $wpdb;
+        $hash = $transaction->getHash();
+        $self = $model->tableName . ':' . $transaction->getId();
+        $transfer = self::getQuotedTransfer($transaction);
+        $quotedAt = $transaction->getParams()->get('quotedAt');
+        $quotedAt = is_int($quotedAt) ? $quotedAt : PHP_INT_MAX;
+
+        foreach (self::getModels() as $other) {
+            foreach ($other->findBy(['hash' => $hash])->all() as $record) {
+                $theirs = $record->getParams()->get('quotedAt');
+
+                if (
+                    $other->tableName . ':' . $record->getId() !== $self &&
+                    true === $record->getParams()->get('amountVerified') &&
+                    self::getQuotedTransfer($record) === $transfer &&
+                    (is_int($theirs) ? $theirs : 0) <= $quotedAt
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        $inserted = $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+            self::getUsedHashKey($hash),
+            $self
+        ));
+
+        if (false === $inserted) {
+            return null;
+        }
+
+        return 1 === $inserted || self::getUsedHashClaim($hash) === $self;
+    }
+
+    /**
+     * The record that holds the hash, read from the database: a cached
+     * "no such option" must not hide a claim made since.
+     * @param string $hash
+     * @return string|null
+     */
+    private static function getUsedHashClaim(string $hash): ?string
+    {
+        global $wpdb;
+        $claim = $wpdb->get_var($wpdb->prepare(
+            "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
+            self::getUsedHashKey($hash)
+        ));
+
+        return is_null($claim) ? null : (string) $claim;
+    }
+
+    /**
+     * What a record's quote reserved: an amount on one network and currency.
+     * @param TransactionType $transaction
+     * @return string
+     */
+    private static function getQuotedTransfer(TransactionType $transaction): string
+    {
+        $order = $transaction->getOrder();
+        $currency = $order->getPaymentCurrency();
+
+        return implode('|', [
+            $transaction->getNetwork()->getCode(),
+            (string) $transaction->getNetwork()->getId(),
+            strtoupper((string) $currency?->getSymbol()),
+            strtolower((string) $currency?->getAddress()),
+            number_format((float) $order->getPaymentAmount(), 6, '.', ''),
+        ]);
     }
 
     /**

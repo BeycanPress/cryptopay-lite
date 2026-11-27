@@ -38,12 +38,10 @@ abstract class AbstractTransaction extends AbstractModel
         $this->tableName = 'cpl_' . $tableName;
 
         parent::__construct([
+            // not unique: see allowSharedHashes()
             'hash' => [
                 'type' => 'string',
                 'length' => 250,
-                'index' => [
-                    'type' => 'unique'
-                ]
             ],
             'order' => [
                 'type' => 'json'
@@ -90,6 +88,44 @@ abstract class AbstractTransaction extends AbstractModel
         ]);
 
         $this->createTable();
+        $this->allowSharedHashes();
+    }
+
+    /**
+     * Several records may carry one hash: whoever sees a transaction can post
+     * it for his own order before the buyer does, and the buyer's record must
+     * still be made. Which record the transaction pays is decided when it is
+     * verified (Helpers::claimTransactionHash). Tables made before had a
+     * unique index on the hash; it becomes a plain one, once.
+     * @return void
+     */
+    private function allowSharedHashes(): void
+    {
+        if (get_option($this->tableName . '_shared_hash')) {
+            return;
+        }
+
+        $index = $this->getRow($this->prepare("SHOW INDEX FROM `{$this->tableName}` WHERE Key_name = %s", 'hash'));
+
+        if (!$index) {
+            $this->query("ALTER TABLE `{$this->tableName}` ADD INDEX `hash` (`hash`)");
+        } elseif ('0' === (string) $index->Non_unique) {
+            $this->query("ALTER TABLE `{$this->tableName}` DROP INDEX `hash`, ADD INDEX `hash` (`hash`)");
+        }
+
+        if (empty($this->db->last_error)) {
+            update_option($this->tableName . '_shared_hash', 1);
+        }
+    }
+
+    /**
+     * A table made again gets its hash index again.
+     * @return void
+     */
+    public function drop(): void
+    {
+        parent::drop();
+        delete_option($this->tableName . '_shared_hash');
     }
 
     /**
@@ -191,8 +227,9 @@ abstract class AbstractTransaction extends AbstractModel
             $updateData['status'] = $status->getValue();
         }
 
+        // by id: other records may carry the same hash
         return (bool) $this->update($updateData, [
-            'hash' => $data->getHash()
+            'id' => $tx->getId()
         ]);
     }
 
@@ -287,6 +324,19 @@ abstract class AbstractTransaction extends AbstractModel
         return $this->findOneBy([
             'hash' => $hash
         ]);
+    }
+
+    /**
+     * Several records may carry one hash, one per order: the record of the
+     * given order, or the newest one when there is none.
+     * @param string $hash
+     * @param int|null $orderId
+     * @return TransactionType|null
+     */
+    public function getTransactionByHashAndOrderId(string $hash, ?int $orderId): ?TransactionType
+    {
+        $transaction = $orderId ? $this->findOneBy(['hash' => $hash, 'orderId' => $orderId], ['id', 'DESC']) : null;
+        return $transaction ?? $this->findOneBy(['hash' => $hash], ['id', 'DESC']);
     }
 
     /**
