@@ -231,7 +231,10 @@ class Payment
             Gateway::ID == $paymentMethod && wp_doing_ajax() &&
             'checkout' == Helpers::getSetting('paymentReceivingArea')
         ) {
-            WC()->session->set('cp_posted_data', array_merge($_POST, $data));
+            // The session is stored in plain text in the database, so the
+            // account password is never kept there. It is read again from the
+            // checkout form sent with the payment, when the order is created.
+            WC()->session->set('cp_posted_data', self::withoutPasswords(array_merge($_POST, $data)));
 
             if (!is_user_logged_in()) {
                 $guestCheckout = 'yes' === get_option('woocommerce_enable_guest_checkout');
@@ -330,6 +333,23 @@ class Payment
     }
 
     /**
+     * @param array<mixed> $data
+     * @return array<mixed> the data without any password field
+     */
+    public static function withoutPasswords(array $data): array
+    {
+        foreach ($data as $key => $value) {
+            if (false !== stripos((string) $key, 'password')) {
+                unset($data[$key]);
+            } elseif (is_array($value)) {
+                $data[$key] = self::withoutPasswords($value);
+            }
+        }
+
+        return $data;
+    }
+
+    /**
      * @param PaymentDataType $data
      * @return array<string>
      */
@@ -407,7 +427,9 @@ class Payment
 
                 if (!$data->getOrder()->getId()) {
                     $postedData = WC()->session->get('cp_posted_data');
+                    $postedData['account_password'] = $_POST['account_password'] ?? '';
                     $order = $this->checkout->createOrder($data->getUserId(), $postedData);
+                    WC()->session->set('cp_posted_data', null);
                     $data->getOrder()->setId($order->get_id());
                     $data->getDynamicData()->set('order', [
                         'id' => $data->getOrder()->getId(),
