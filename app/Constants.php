@@ -39,7 +39,15 @@ class Constants
      */
     public static function getApiUrl(): string
     {
-        return Helpers::getAPI('RestAPI')->getUrl();
+        $url = Helpers::getAPI('RestAPI')->getUrl();
+
+        // The REST API acts as the logged-in customer only with this nonce. It
+        // goes before rest_route because the app appends the endpoint to the URL.
+        if (is_user_logged_in()) {
+            $url = str_replace('?rest_route=', '?_wpnonce=' . wp_create_nonce('wp_rest') . '&rest_route=', $url);
+        }
+
+        return $url;
     }
 
     /**

@@ -128,7 +128,8 @@ class Payment
 
     /**
      * An existing order can be paid only if it is a CryptoPay order that still
-     * waits for its payment and, when it has a customer, only by that customer.
+     * waits for its payment and, when it has a customer, only by that customer;
+     * a guest order only with its order key, as WooCommerce itself asks.
      * @param PaymentDataType $data
      * @return \WC_Order
      */
@@ -141,7 +142,11 @@ class Payment
             Gateway::ID !== $order->get_payment_method() ||
             !$order->has_status(['pending', 'failed', 'on-hold']) ||
             $order->get_total() <= 0 ||
-            ($order->get_customer_id() && $order->get_customer_id() !== $data->getUserId())
+            ($order->get_customer_id() && $order->get_customer_id() !== $data->getUserId()) ||
+            (!$order->get_customer_id() && !hash_equals(
+                $order->get_order_key(),
+                (string) $data->getParams()->get('orderKey')
+            ))
         ) {
             throw new \Exception(esc_html__('This order cannot be paid.', 'cryptopay'));
         }

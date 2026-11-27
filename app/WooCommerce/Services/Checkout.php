@@ -8,6 +8,7 @@ namespace BeycanPress\CryptoPayLite\WooCommerce\Services;
 use BeycanPress\CryptoPayLite\Payment;
 // Types
 use BeycanPress\CryptoPayLite\Types\Order\OrderType;
+use BeycanPress\CryptoPayLite\Types\Transaction\ParamsType;
 
 class Checkout extends \WC_Checkout
 {
@@ -35,12 +36,16 @@ class Checkout extends \WC_Checkout
             $amount = (float) $order->get_total();
             $currency = strtoupper($order->get_currency());
 
+            // WooCommerce opened this page with the order key, the payment
+            // requests carry it so a guest order is paid only by its owner
             echo (new Payment('woocommerce'))
             ->setOrder(OrderType::fromArray([
                 'id' => $id,
                 'amount' => $amount,
                 'currency' => $currency,
-            ]))->html(loading:true);
+            ]))
+            ->setParams(ParamsType::fromArray(['orderKey' => $order->get_order_key()]))
+            ->html(loading:true);
         }
     }
 

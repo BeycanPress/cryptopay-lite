@@ -53,7 +53,7 @@ class RestAPI extends BaseAPI
     public function __construct()
     {
         $this->request = new Request();
-        $this->currentUserId = Helpers::getCurrentUserId();
+        $this->currentUserId = $this->getVerifiedUserId();
 
         // set current user id for woocommerce process
         if ($this->currentUserId) {
@@ -98,6 +98,34 @@ class RestAPI extends BaseAPI
                 ]
             ]
         ]);
+    }
+
+    /**
+     * BaseAPI takes the user again at init.
+     * @return void
+     */
+    public function init(): void
+    {
+        $this->currentUserId = $this->getVerifiedUserId();
+    }
+
+    /**
+     * The logged-in user counts only with the REST nonce, as in WordPress
+     * core. Without it, a request another site sends with the user's cookies
+     * would act as that user.
+     * @return int
+     */
+    private function getVerifiedUserId(): int
+    {
+        // phpcs:ignore
+        $nonce = $_SERVER['HTTP_X_WP_NONCE'] ?? $_REQUEST['_wpnonce'] ?? '';
+        $userId = Helpers::getCurrentUserId();
+
+        if (!$userId || !is_string($nonce) || !wp_verify_nonce(sanitize_text_field(wp_unslash($nonce)), 'wp_rest')) {
+            return 0;
+        }
+
+        return $userId;
     }
 
     /**
