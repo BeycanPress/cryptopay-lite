@@ -244,9 +244,14 @@ class RestAPI extends BaseAPI
         $this->paymentData->setProcess(Process::CREATE_TRANSACTION);
 
         if ($this->paymentData->getModel() instanceof AbstractTransaction) {
+            // One spelling per transaction: lowercase, and \z because $ also
+            // matches before a final newline, which the node then refuses and
+            // the record is never decided.
+            $this->paymentData->setHash(strtolower((string) $this->paymentData->getHash()));
+
             // check hash, network and currency (network and currency are resolved in the middleware)
             if (
-                !preg_match('/^0x[0-9a-fA-F]{64}$/', (string) $this->paymentData->getHash()) ||
+                !preg_match('/^0x[0-9a-f]{64}\z/', (string) $this->paymentData->getHash()) ||
                 is_null($this->request->getParam('network')) ||
                 !$this->paymentData->getOrder()->getPaymentCurrency()
             ) {
