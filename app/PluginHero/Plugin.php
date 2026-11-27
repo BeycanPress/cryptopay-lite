@@ -106,6 +106,8 @@ abstract class Plugin
             wp_die();
         }
 
+        check_ajax_referer('bp_dismiss_notice');
+
         if (isset($_POST['id'])) {
             $dismissed = get_option('bp_dismissed_notices', []);
             $dismissed[] = sanitize_text_field($_POST['id']);
