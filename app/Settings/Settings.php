@@ -325,6 +325,10 @@ class Settings extends Setting
                     
                     ' . CPL_BR2 . '
 
+                    Define a long random secret in wp-config.php, for example define(\'CRYPTOPAY_LITE_CRON_SECRET\', \'...\'); and send it with every call in the X-CryptoPay-Lite-Cron-Secret header. Calls without it are refused.
+
+                    ' . CPL_BR2 . '
+
                     This API checks pending transactions and confirms them based on status. If a user has set a reminder email, if a cron setting has not been added for this API but the backend confirmation setting is turned on, he will receive a reminder email when he comes to the site again or when you enter the transactions menu. 
 
                     ' . CPL_BR2 . '

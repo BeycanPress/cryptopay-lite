@@ -482,6 +482,16 @@ class RestAPI extends BaseAPI
             Response::error(esc_html__('Please disable WP Cron from settings!', 'cryptopay'), 'ERR');
         }
 
+        // Every run queries the blockchain for each waiting record, so only the
+        // server cron (with the secret defined in wp-config.php) or an admin
+        // may start one.
+        $secret = defined('CRYPTOPAY_LITE_CRON_SECRET') ? (string) CRYPTOPAY_LITE_CRON_SECRET : '';
+        $sent = sanitize_text_field(wp_unslash($_SERVER['HTTP_X_CRYPTOPAY_LITE_CRON_SECRET'] ?? ''));
+
+        if (!('' !== $secret && hash_equals($secret, $sent)) && !current_user_can('manage_options')) {
+            Response::forbidden(esc_html__('You are not allowed to do this!', 'cryptopay'), 'ERR');
+        }
+
         try {
             $models = Helpers::getModels();
 

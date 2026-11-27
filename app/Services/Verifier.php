@@ -32,6 +32,11 @@ class Verifier
     private const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
     /**
+     * @var int
+     */
+    private const RECORDS_PER_RUN = 25;
+
+    /**
      * @return void
      */
     public function __construct()
@@ -308,7 +313,9 @@ class Verifier
             $params['code'] = $code;
         }
 
-        $transactions = $model->findBy($params)->all();
+        // At most this many records per run, the ones checked longest ago first,
+        // so one run stays bounded and every record still gets its turn.
+        $transactions = $model->findBy($params, ['updatedAt', 'ASC'], self::RECORDS_PER_RUN)->all();
 
         // no pending transactions
         if (empty($transactions)) {
@@ -352,6 +359,7 @@ class Verifier
 
                 // if status is null (because transaction not validated yet), continue
                 if (is_null($paymentData->getStatus())) {
+                    $model->update(['updatedAt' => current_time('mysql')], ['hash' => $transaction->getHash()]);
                     continue;
                 }
 
