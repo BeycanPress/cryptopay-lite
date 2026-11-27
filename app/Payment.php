@@ -268,8 +268,8 @@ class Payment
             $receiver = Helpers::getReceiver($this->data);
             $blockConfirmationCount = Helpers::getBlockConfirmationCount($network->getCode());
 
-            // create-transaction accepts only an amount handed out here
-            Helpers::rememberPaymentAmount($this->data);
+            // create-transaction accepts only an amount quoted here, for this buyer
+            Helpers::issueQuote($this->data);
 
             // just for pretty
             $order = $this->data->getOrder();

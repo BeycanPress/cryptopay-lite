@@ -267,14 +267,19 @@ class RestAPI extends BaseAPI
             Helpers::debug('Create transaction filters after', 'INFO', $this->paymentData->forDebug());
 
             // The payment is already on-chain at this point, so the record is
-            // always kept. But only an amount this server handed out for this
-            // order total, network and currency can ever complete the order;
-            // anything else is recorded as failed. The flag is set here only,
-            // whatever the request sent under the same name is overwritten.
-            $quotedAt = Helpers::getPaymentQuoteTime($this->paymentData);
-            $amountVerified = !is_null($quotedAt);
+            // always kept. But only an amount this server quoted to this
+            // browser, for this order, network and currency, can ever complete
+            // the order; anything else is recorded as failed. The flag is set
+            // here only, whatever the request sent under the same name is
+            // overwritten, and the amount and time come from the quote.
+            $quote = Helpers::getBuyerQuote($this->paymentData);
+            $amountVerified = !is_null($quote);
             $this->paymentData->getParams()->set('amountVerified', $amountVerified);
-            $this->paymentData->getParams()->set('quotedAt', $quotedAt);
+            $this->paymentData->getParams()->set('quotedAt', $quote['quotedAt'] ?? null);
+
+            if ($amountVerified) {
+                $this->paymentData->getOrder()->setPaymentAmount((float) $quote['paymentAmount']);
+            }
 
             if (!$amountVerified) {
                 $this->paymentData->setStatus(false);
@@ -308,6 +313,10 @@ class RestAPI extends BaseAPI
             }
 
             Helpers::markTransactionHashUsed($this->paymentData->getHash());
+
+            if ($amountVerified) {
+                Helpers::consumeQuote($quote['key']);
+            }
 
             // let the integration mark its order as failed
             if (!$amountVerified) {
@@ -491,8 +500,8 @@ class RestAPI extends BaseAPI
             Helpers::debug('Currency converting', 'INFO', $this->paymentData->forDebug());
             $paymentAmount = Converter::convert($this->paymentData);
             $this->paymentData->getOrder()->setPaymentAmount($paymentAmount);
-            Helpers::rememberPaymentAmount($this->paymentData);
-            Response::success(null, $paymentAmount);
+            Helpers::issueQuote($this->paymentData);
+            Response::success(null, $this->paymentData->getOrder()->getPaymentAmount());
         } catch (\Exception $e) {
             Helpers::debug($e->getMessage(), 'ERROR', $e);
             Response::error($this->getErrorMessage('CCE101'), 'CCE101');

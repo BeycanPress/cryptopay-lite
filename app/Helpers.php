@@ -6,6 +6,7 @@ namespace BeycanPress\CryptoPayLite;
 
 // Classes
 use BeycanPress\CryptoPayLite\PluginHero\Hook;
+use BeycanPress\CryptoPayLite\Services\Converter;
 use BeycanPress\CryptoPayLite\Settings\Settings;
 use BeycanPress\CryptoPayLite\Settings\EvmChains;
 use MultipleChain\EvmChains\Models\Transaction;
@@ -25,6 +26,12 @@ use BeycanPress\CryptoPayLite\Exceptions\IntegrationRegistryException;
 
 class Helpers extends PhHelpers
 {
+    /**
+     * Cookie holding the buyer's random token, which binds quotes to the browser.
+     * @var string
+     */
+    private const BUYER_COOKIE = 'cpl_buyer';
+
     /**
      * @var array<string>
      */
@@ -376,26 +383,145 @@ class Helpers extends PhHelpers
 
     /**
      * Payment amounts are calculated on this server (init and currency
-     * converter) and then travel through the browser. Each one is remembered
-     * here, so create-transaction accepts only an amount this server handed out
-     * for the same order total, network and currency.
-     * @param PaymentDataType $data
+     * converter) and then travel through the browser. Each one becomes a quote
+     * kept here for the buyer who asked for it: the browser holds only a random
+     * token in an HttpOnly cookie, and create-transaction accepts a payment
+     * amount only from a quote of that token, for the same order, network and
+     * currency, once.
+     *
+     * The amount is the only thing that ties a transfer to a quote, so no two
+     * live quotes on a network and currency share one: the random last digits
+     * are drawn until a free amount is found. Nobody can hold a quote for the
+     * amount another buyer is paying.
+     * @param PaymentDataType $data the order's payment amount is the converted
+     * amount, it is replaced with the quoted one
      * @return void
      */
-    public static function rememberPaymentAmount(PaymentDataType $data): void
+    public static function issueQuote(PaymentDataType $data): void
     {
-        if ($key = self::getPaymentAmountKey($data)) {
-            $quotedAt = get_transient($key);
+        $order = $data->getOrder();
+        $base = self::toFixed((float) $order->getPaymentAmount(), 6);
+        $dustRange = Converter::getDustRange($data);
 
-            // Without an object cache every new quote is two wp_options rows,
-            // and anyone can ask for one, so new quotes are limited per address.
-            if (!$quotedAt && self::isQuoteLimitReached()) {
-                throw new \Exception(esc_html__('Too many payment requests, please try again later.', 'cryptopay'));
+        // Without an object cache every quote is two wp_options rows, and
+        // anyone can ask for one, so quotes are limited per address.
+        if (self::isQuoteLimitReached()) {
+            throw new \Exception(esc_html__('Too many payment requests, please try again later.', 'cryptopay'));
+        }
+
+        $token = self::startBuyerSession();
+
+        for ($i = 0; $i < 20; $i++) {
+            $amount = round($base + random_int(1, $dustRange) / 1000000, 6);
+            $order->setPaymentAmount($amount);
+
+            if (!$key = self::getQuoteKey($data)) {
+                throw new \Exception(esc_html__('The payment amount could not be calculated.', 'cryptopay'));
             }
 
-            // the time of the first quote, a payment must be made after it
-            set_transient($key, $quotedAt ?: time(), 2 * HOUR_IN_SECONDS);
+            if (false !== get_transient($key)) {
+                continue;
+            }
+
+            set_transient($key, [
+                'buyer' => hash('sha256', $token),
+                'addon' => $data->getAddon(),
+                'orderId' => $order->getId(),
+                'orderAmount' => number_format($order->getAmount(), 8, '.', ''),
+                'orderCurrency' => strtoupper($order->getCurrency()),
+                'paymentAmount' => $amount,
+                // a payment must be made after it
+                'quotedAt' => time(),
+            ], 2 * HOUR_IN_SECONDS);
+
+            return;
         }
+
+        throw new \Exception(esc_html__('Too many payment requests, please try again later.', 'cryptopay'));
+    }
+
+    /**
+     * The quote the request's payment amount names, when it was handed out to
+     * this browser for this order, network and currency.
+     * @param PaymentDataType $data network, currency and order totals resolved
+     * on this server
+     * @return array<string,mixed>|null the quote, with its key
+     */
+    public static function getBuyerQuote(PaymentDataType $data): ?array
+    {
+        $key = self::getQuoteKey($data);
+        $quote = $key ? get_transient($key) : false;
+        $token = self::getBuyerToken();
+
+        if (!is_array($quote) || is_null($token)) {
+            return null;
+        }
+
+        try {
+            $order = $data->getOrder();
+
+            if (
+                !hash_equals((string) ($quote['buyer'] ?? ''), hash('sha256', $token)) ||
+                ($quote['addon'] ?? null) !== $data->getAddon() ||
+                ($quote['orderCurrency'] ?? null) !== strtoupper($order->getCurrency()) ||
+                ($quote['orderAmount'] ?? null) !== number_format($order->getAmount(), 8, '.', '') ||
+                (null !== ($quote['orderId'] ?? null) && (int) $quote['orderId'] !== (int) $order->getId()) ||
+                !is_int($quote['quotedAt'] ?? null)
+            ) {
+                return null;
+            }
+        } catch (\Throwable $th) {
+            return null;
+        }
+
+        return array_merge($quote, ['key' => $key]);
+    }
+
+    /**
+     * A quote pays one transaction only.
+     * @param string $key
+     * @return void
+     */
+    public static function consumeQuote(string $key): void
+    {
+        delete_transient($key);
+    }
+
+    /**
+     * Sends the buyer's token cookie (a new one if the browser has none) and
+     * keeps the response out of shared caches, it is this buyer's quote.
+     * @return string
+     */
+    private static function startBuyerSession(): string
+    {
+        $token = self::getBuyerToken() ?? bin2hex(random_bytes(16));
+
+        if (headers_sent()) {
+            throw new \Exception(esc_html__('The payment could not be started, please reload the page.', 'cryptopay'));
+        }
+
+        nocache_headers();
+        setcookie(self::BUYER_COOKIE, $token, [
+            'expires' => time() + DAY_IN_SECONDS,
+            'path' => COOKIEPATH ? COOKIEPATH : '/',
+            'domain' => COOKIE_DOMAIN ? COOKIE_DOMAIN : '',
+            'secure' => is_ssl(),
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+
+        $_COOKIE[self::BUYER_COOKIE] = $token;
+
+        return $token;
+    }
+
+    /**
+     * @return string|null
+     */
+    private static function getBuyerToken(): ?string
+    {
+        $token = $_COOKIE[self::BUYER_COOKIE] ?? null;
+        return is_string($token) && preg_match('/^[0-9a-f]{32}\z/', $token) ? $token : null;
     }
 
     /**
@@ -416,17 +542,6 @@ class Helpers extends PhHelpers
         set_transient($key, $window, max(1, $window['start'] + 10 * MINUTE_IN_SECONDS - time()));
 
         return false;
-    }
-
-    /**
-     * @param PaymentDataType $data
-     * @return int|null when this server handed out the payment amount
-     */
-    public static function getPaymentQuoteTime(PaymentDataType $data): ?int
-    {
-        $key = self::getPaymentAmountKey($data);
-        $time = $key ? get_transient($key) : false;
-        return $time ? (int) $time : null;
     }
 
     /**
@@ -470,10 +585,12 @@ class Helpers extends PhHelpers
     }
 
     /**
+     * One key per amount on a network and currency, whatever the order: the
+     * amount is what identifies the transfer on the chain.
      * @param PaymentDataType $data
      * @return string|null
      */
-    private static function getPaymentAmountKey(PaymentDataType $data): ?string
+    private static function getQuoteKey(PaymentDataType $data): ?string
     {
         try {
             $order = $data->getOrder();
@@ -485,14 +602,11 @@ class Helpers extends PhHelpers
             }
 
             return 'cpl_amount_' . md5(implode('|', [
-                $data->getAddon(),
                 $network->getCode(),
                 (string) $network->getId(),
                 strtoupper($currency->getSymbol()),
                 strtolower((string) $currency->getAddress()),
-                strtoupper($order->getCurrency()),
-                (string) round($order->getAmount(), 8),
-                (string) round($order->getPaymentAmount(), 10),
+                number_format($order->getPaymentAmount(), 6, '.', ''),
             ]));
         } catch (\Throwable $th) {
             return null;
