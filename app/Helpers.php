@@ -393,6 +393,12 @@ class Helpers extends PhHelpers
      * live quotes on a network and currency share one: the random last digits
      * are drawn until a free amount is found. Nobody can hold a quote for the
      * amount another buyer is paying.
+     *
+     * The payment page asks again every 30 seconds. While the price has not
+     * moved, the buyer keeps his quote for the order, network and currency (it
+     * stays alive while the page is open, its time is kept), so one open page
+     * does not reserve a new amount each time and use up a price point's
+     * amounts. A new price replaces the quote and frees its amount.
      * @param PaymentDataType $data the order's payment amount is the converted
      * amount, it is replaced with the quoted one
      * @return void
@@ -403,13 +409,35 @@ class Helpers extends PhHelpers
         $base = self::toFixed((float) $order->getPaymentAmount(), 6);
         $dustRange = Converter::getDustRange($data);
 
-        // Without an object cache every quote is two wp_options rows, and
-        // anyone can ask for one, so quotes are limited per address.
+        // Without an object cache every quote is four wp_options rows, and
+        // anyone can ask for one, so quotes are limited per address. A refresh
+        // counts too, as it keeps a quote alive.
         if (self::isRateLimited('cpl_quotes_', 60)) {
             throw new \Exception(esc_html__('Too many payment requests, please try again later.', 'cryptopay'));
         }
 
         $token = self::startBuyerSession();
+
+        if (!$slot = self::getBuyerSlotKey($data, hash('sha256', $token))) {
+            throw new \Exception(esc_html__('The payment amount could not be calculated.', 'cryptopay'));
+        }
+
+        $baseAmount = number_format($base, 6, '.', '');
+        $current = get_transient($slot);
+        $quote = is_string($current) ? get_transient($current) : false;
+
+        // The slot holds the key of this buyer's quote; the amount may have been
+        // freed and quoted to someone else since, so the quote names its slot.
+        if (is_array($quote) && ($quote['slot'] ?? null) === $slot) {
+            if (($quote['base'] ?? null) === $baseAmount) {
+                set_transient($current, $quote, 2 * HOUR_IN_SECONDS);
+                set_transient($slot, $current, 2 * HOUR_IN_SECONDS);
+                $order->setPaymentAmount((float) $quote['paymentAmount']);
+                return;
+            }
+
+            delete_transient($current);
+        }
 
         for ($i = 0; $i < 20; $i++) {
             $amount = round($base + random_int(1, $dustRange) / 1000000, 6);
@@ -432,7 +460,10 @@ class Helpers extends PhHelpers
                 'paymentAmount' => $amount,
                 // a payment must be made after it
                 'quotedAt' => time(),
+                'slot' => $slot,
+                'base' => $baseAmount,
             ], 2 * HOUR_IN_SECONDS);
+            set_transient($slot, $key, 2 * HOUR_IN_SECONDS);
 
             return;
         }
@@ -609,6 +640,40 @@ class Helpers extends PhHelpers
                 strtoupper($currency->getSymbol()),
                 strtolower((string) $currency->getAddress()),
                 number_format($order->getPaymentAmount(), 6, '.', ''),
+            ]));
+        } catch (\Throwable $th) {
+            return null;
+        }
+    }
+
+    /**
+     * Where the key of a buyer's live quote for one order (or checkout total),
+     * network and currency is kept.
+     * @param PaymentDataType $data
+     * @param string $buyer sha256 of the buyer token
+     * @return string|null
+     */
+    private static function getBuyerSlotKey(PaymentDataType $data, string $buyer): ?string
+    {
+        try {
+            $order = $data->getOrder();
+            $network = $data->getNetwork();
+            $currency = $order->getPaymentCurrency();
+
+            if (is_null($currency)) {
+                return null;
+            }
+
+            return 'cpl_slot_' . md5(implode('|', [
+                $buyer,
+                $data->getAddon(),
+                (string) $order->getId(),
+                number_format($order->getAmount(), 8, '.', ''),
+                strtoupper($order->getCurrency()),
+                $network->getCode(),
+                (string) $network->getId(),
+                strtoupper($currency->getSymbol()),
+                strtolower((string) $currency->getAddress()),
             ]));
         } catch (\Throwable $th) {
             return null;
