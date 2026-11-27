@@ -58,7 +58,7 @@ class Verifier
             foreach ($models as $model) {
                 self::verifyPendingTransactions($model);
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Helpers::debug($e->getMessage(), 'ERROR', $e);
         }
     }
@@ -298,7 +298,9 @@ class Verifier
 
                 Hook::callAction('payment_finished', $paymentData);
                 Hook::callAction('payment_finished_' . $model->getAddon(), $paymentData);
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
+                // \Throwable, not \Exception: an Error from one record must not stop
+                // the loop and leave every later record unverified.
                 $paymentData->setStatus(false);
                 Helpers::debug('Verifier payment finished error', 'ERROR', $e);
                 $paymentData->getParams()->set('failedReason', $e->getMessage());

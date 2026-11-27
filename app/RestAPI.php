@@ -347,7 +347,7 @@ class RestAPI extends BaseAPI
 
             try {
                 $this->paymentData->setStatus(Verifier::verifyTransaction($transaction));
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
                 $this->paymentData->setStatus(false);
                 $failedMessage = sprintf($this->getErrorMessage('PFE101'), $e->getMessage());
                 $this->paymentData->getParams()->set('failedReason', $failedMessage);
