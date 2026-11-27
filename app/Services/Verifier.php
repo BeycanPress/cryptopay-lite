@@ -120,8 +120,22 @@ class Verifier
         $quotedAt = $transaction->getParams()->get('quotedAt');
         $quotedAt = is_int($quotedAt) ? $quotedAt : null;
 
+        // A transaction the chain still does not know (or has not mined) a day
+        // after it was recorded was dropped, or never existed.
+        $age = strtotime(current_time('mysql')) - $transaction->getCreatedAt()->getTimestamp();
+        $expired = $age > DAY_IN_SECONDS;
+
         try {
-            return self::verifyOnChain($provider, $transactionHash, $currency, $receiver, $amount, $network, $quotedAt);
+            return self::verifyOnChain(
+                $provider,
+                $transactionHash,
+                $currency,
+                $receiver,
+                $amount,
+                $network,
+                $quotedAt,
+                $expired
+            );
         } catch (\Throwable $th) {
             // A timeout, a rate limit or any other failure to reach the node is
             // not an answer from the chain. The record stays as it is and the
@@ -139,6 +153,7 @@ class Verifier
      * @param float $amount
      * @param NetworkType $network
      * @param int|null $quotedAt
+     * @param bool $expired
      * @return bool|null
      */
     private static function verifyOnChain(
@@ -148,7 +163,8 @@ class Verifier
         string $receiver,
         float $amount,
         NetworkType $network,
-        ?int $quotedAt
+        ?int $quotedAt,
+        bool $expired
     ): ?bool {
         if ($currency->getAddress()) {
             $transaction = $provider->tokenTransaction($transactionHash);
@@ -159,7 +175,7 @@ class Verifier
         $status = $transaction->getStatus();
 
         if (TransactionStatus::PENDING == $status) {
-            return null;
+            return $expired ? false : null;
         }
 
         // A reverted transaction is mined too, but nothing moved.
@@ -322,7 +338,17 @@ class Verifier
 
                 // set process and status
                 $paymentData->setProcess(Process::PAYMENT_FINISHED);
-                $paymentData->setStatus(self::verifyTransaction($transaction));
+
+                // A record that cannot be verified fails like one the chain
+                // rejected, so the integration hears about it and can release
+                // the order instead of leaving it waiting forever.
+                try {
+                    $paymentData->setStatus(self::verifyTransaction($transaction));
+                } catch (\Throwable $e) {
+                    $paymentData->setStatus(false);
+                    $paymentData->getParams()->set('failedReason', $e->getMessage());
+                    Helpers::debug('Verifier verification error', 'ERROR', $e);
+                }
 
                 // if status is null (because transaction not validated yet), continue
                 if (is_null($paymentData->getStatus())) {

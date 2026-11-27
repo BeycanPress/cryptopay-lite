@@ -218,7 +218,7 @@ class RestAPI extends BaseAPI
         if ($this->paymentData->getModel() instanceof AbstractTransaction) {
             // check hash, network and currency (network and currency are resolved in the middleware)
             if (
-                !$this->paymentData->getHash() ||
+                !preg_match('/^0x[0-9a-fA-F]{64}$/', (string) $this->paymentData->getHash()) ||
                 is_null($this->request->getParam('network')) ||
                 !$this->paymentData->getOrder()->getPaymentCurrency()
             ) {

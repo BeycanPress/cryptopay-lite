@@ -66,7 +66,6 @@ class Checkout extends \WC_Checkout
 
         do_action('woocommerce_checkout_order_processed', $orderId, $data, $order);
 
-        $order->update_status('wc-on-hold');
         $order->calculate_totals();
         $order->update_meta_data(
             '_customer_user',

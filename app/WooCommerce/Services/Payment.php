@@ -374,8 +374,6 @@ class Payment
                 $order->set_payment_method(Gateway::ID);
                 $order->set_payment_method_title('CryptoPay Instant');
 
-                $order->update_status('wc-on-hold');
-
                 // save order
                 $data->getOrder()->setId($order->save());
 
@@ -399,7 +397,6 @@ class Payment
                     ]);
                 } else {
                     $order = $this->getPayableOrder($data);
-                    $order->update_status('wc-on-hold');
                 }
 
                 // the real order total, never the one in the request
