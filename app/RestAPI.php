@@ -244,6 +244,13 @@ class RestAPI extends BaseAPI
         $this->paymentData->setProcess(Process::CREATE_TRANSACTION);
 
         if ($this->paymentData->getModel() instanceof AbstractTransaction) {
+            // Every call can add a record (and, at checkout, an order), and
+            // anyone can make one, so calls are limited per address. A buyer
+            // needs one or two.
+            if (Helpers::isRateLimited('cpl_creates_', 20)) {
+                Response::error($this->getErrorMessage('TMR100'), 'TMR100');
+            }
+
             // One spelling per transaction: lowercase, and \z because $ also
             // matches before a final newline, which the node then refuses and
             // the record is never decided.
@@ -586,6 +593,7 @@ class RestAPI extends BaseAPI
             'PFE102' => esc_html__('Redirect links cannot found!', 'cryptopay'),
             'NNF100' => esc_html__('This network is not available!', 'cryptopay'),
             'CNF100' => esc_html__('This currency is not available on the selected network!', 'cryptopay'),
+            'TMR100' => esc_html__('Too many payment requests, please try again later.', 'cryptopay'),
             // @phpcs:ignore
             'PAV100' => esc_html__('The payment amount could not be verified, so your order was not completed. Please contact the site administrator with your transaction hash.', 'cryptopay'),
             // @phpcs:ignore

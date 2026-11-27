@@ -405,7 +405,7 @@ class Helpers extends PhHelpers
 
         // Without an object cache every quote is two wp_options rows, and
         // anyone can ask for one, so quotes are limited per address.
-        if (self::isQuoteLimitReached()) {
+        if (self::isRateLimited('cpl_quotes_', 60)) {
             throw new \Exception(esc_html__('Too many payment requests, please try again later.', 'cryptopay'));
         }
 
@@ -525,16 +525,18 @@ class Helpers extends PhHelpers
     }
 
     /**
-     * Counts new quotes per client address in a fixed ten minute window.
-     * @return bool
+     * Counts calls per client address in a fixed ten minute window.
+     * @param string $bucket transient prefix of the counted action
+     * @param int $max calls allowed in a window
+     * @return bool true when this call is over the limit
      */
-    private static function isQuoteLimitReached(): bool
+    public static function isRateLimited(string $bucket, int $max): bool
     {
-        $key = 'cpl_quotes_' . md5((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+        $key = $bucket . md5((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
         $window = get_transient($key);
         $window = is_array($window) ? $window : ['count' => 0, 'start' => time()];
 
-        if ($window['count'] >= 60) {
+        if ($window['count'] >= $max) {
             return true;
         }
 
