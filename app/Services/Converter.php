@@ -60,6 +60,9 @@ class Converter
             );
         }
 
-        return Helpers::toFixed($paymentAmount, 6);
+        // A random last part makes every quote unique, so a transfer matches
+        // only the quote it was made for, never another order with the same
+        // total (stablecoin quotes equal the order total).
+        return round(Helpers::toFixed($paymentAmount, 6) + random_int(1, 99) / 1000000, 6);
     }
 }

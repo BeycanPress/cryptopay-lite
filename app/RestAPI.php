@@ -225,8 +225,8 @@ class RestAPI extends BaseAPI
                 Response::badRequest($this->getErrorMessage('IDE100'), 'IDE100', ['redirect' => 'reload']);
             }
 
-            // check transaction exists
-            if ($this->paymentData->getModel()->getTransactionByHash($this->paymentData->getHash())) {
+            // check transaction exists, in any addon's table or in the used hash ledger
+            if (Helpers::isUsedTransactionHash($this->paymentData->getHash())) {
                 Response::error($this->getErrorMessage('TAE101'), 'TAE101', ['redirect' => 'reload']);
             }
 
@@ -243,8 +243,10 @@ class RestAPI extends BaseAPI
             // order total, network and currency can ever complete the order;
             // anything else is recorded as failed. The flag is set here only,
             // whatever the request sent under the same name is overwritten.
-            $amountVerified = Helpers::isRememberedPaymentAmount($this->paymentData);
+            $quotedAt = Helpers::getPaymentQuoteTime($this->paymentData);
+            $amountVerified = !is_null($quotedAt);
             $this->paymentData->getParams()->set('amountVerified', $amountVerified);
+            $this->paymentData->getParams()->set('quotedAt', $quotedAt);
 
             if (!$amountVerified) {
                 $this->paymentData->setStatus(false);
@@ -276,6 +278,8 @@ class RestAPI extends BaseAPI
                 ]);
                 Response::error($this->paymentData->getModel()->getError(), 'INT100', ['redirect' => 'reload']);
             }
+
+            Helpers::markTransactionHashUsed($this->paymentData->getHash());
 
             // let the integration mark its order as failed
             if (!$amountVerified) {

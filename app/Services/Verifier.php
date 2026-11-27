@@ -116,8 +116,12 @@ class Verifier
 
         $receiver = $transaction->getAddresses()->getReceiver();
 
+        // Set by create-transaction; records created before it existed have none.
+        $quotedAt = $transaction->getParams()->get('quotedAt');
+        $quotedAt = is_int($quotedAt) ? $quotedAt : null;
+
         try {
-            return self::verifyOnChain($provider, $transactionHash, $currency, $receiver, $amount, $network);
+            return self::verifyOnChain($provider, $transactionHash, $currency, $receiver, $amount, $network, $quotedAt);
         } catch (\Throwable $th) {
             // A timeout, a rate limit or any other failure to reach the node is
             // not an answer from the chain. The record stays as it is and the
@@ -134,6 +138,7 @@ class Verifier
      * @param string $receiver
      * @param float $amount
      * @param NetworkType $network
+     * @param int|null $quotedAt
      * @return bool|null
      */
     private static function verifyOnChain(
@@ -142,7 +147,8 @@ class Verifier
         CurrencyType $currency,
         string $receiver,
         float $amount,
-        NetworkType $network
+        NetworkType $network,
+        ?int $quotedAt
     ): ?bool {
         if ($currency->getAddress()) {
             $transaction = $provider->tokenTransaction($transactionHash);
@@ -186,6 +192,13 @@ class Verifier
             if (TransactionStatus::CONFIRMED !== $verificationStatus) {
                 return false;
             }
+        }
+
+        // The payment must be made after the quote it pays (a minute is allowed
+        // for clock drift). An older transfer of the same amount, paid for
+        // another order or sent directly, cannot be claimed for this one.
+        if (!is_null($quotedAt) && $transaction->getBlockTimestamp() < $quotedAt - 60) {
+            return false;
         }
 
         $confirmationCount = Helpers::getBlockConfirmationCount($network->getCode());

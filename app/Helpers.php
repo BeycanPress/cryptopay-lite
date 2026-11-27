@@ -385,18 +385,60 @@ class Helpers extends PhHelpers
     public static function rememberPaymentAmount(PaymentDataType $data): void
     {
         if ($key = self::getPaymentAmountKey($data)) {
-            set_transient($key, 1, 2 * HOUR_IN_SECONDS);
+            // the time of the first quote, a payment must be made after it
+            set_transient($key, get_transient($key) ?: time(), 2 * HOUR_IN_SECONDS);
         }
     }
 
     /**
      * @param PaymentDataType $data
-     * @return bool
+     * @return int|null when this server handed out the payment amount
      */
-    public static function isRememberedPaymentAmount(PaymentDataType $data): bool
+    public static function getPaymentQuoteTime(PaymentDataType $data): ?int
     {
         $key = self::getPaymentAmountKey($data);
-        return $key && get_transient($key);
+        $time = $key ? get_transient($key) : false;
+        return $time ? (int) $time : null;
+    }
+
+    /**
+     * A transaction hash pays for one record only. The ledger is kept apart
+     * from the transaction tables, so deleting a record or dropping a table
+     * does not free its hash, and it covers every addon's table.
+     * @param string $hash
+     * @return bool
+     */
+    public static function isUsedTransactionHash(string $hash): bool
+    {
+        if (get_option(self::getUsedHashKey($hash))) {
+            return true;
+        }
+
+        foreach (self::getModels() as $model) {
+            if ($model->getTransactionByHash($hash)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param string $hash
+     * @return void
+     */
+    public static function markTransactionHashUsed(string $hash): void
+    {
+        add_option(self::getUsedHashKey($hash), 1, '', false);
+    }
+
+    /**
+     * @param string $hash
+     * @return string
+     */
+    private static function getUsedHashKey(string $hash): string
+    {
+        return 'cpl_used_tx_' . md5(strtolower(trim($hash)));
     }
 
     /**
