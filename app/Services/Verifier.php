@@ -125,10 +125,8 @@ class Verifier
         $quotedAt = $transaction->getParams()->get('quotedAt');
         $quotedAt = is_int($quotedAt) ? $quotedAt : null;
 
-        // A transaction the chain still does not know (or has not mined) a day
-        // after it was recorded was dropped, or never existed.
+        // seconds since the record was created
         $age = strtotime(current_time('mysql')) - $transaction->getCreatedAt()->getTimestamp();
-        $expired = $age > DAY_IN_SECONDS;
 
         try {
             return self::verifyOnChain(
@@ -139,7 +137,7 @@ class Verifier
                 $amount,
                 $network,
                 $quotedAt,
-                $expired
+                $age
             );
         } catch (\Throwable $th) {
             // A timeout, a rate limit or any other failure to reach the node is
@@ -158,7 +156,7 @@ class Verifier
      * @param float $amount
      * @param NetworkType $network
      * @param int|null $quotedAt
-     * @param bool $expired
+     * @param int $age seconds since the record was created
      * @return bool|null
      */
     private static function verifyOnChain(
@@ -169,7 +167,7 @@ class Verifier
         float $amount,
         NetworkType $network,
         ?int $quotedAt,
-        bool $expired
+        int $age
     ): ?bool {
         if ($currency->getAddress()) {
             $transaction = $provider->tokenTransaction($transactionHash);
@@ -179,8 +177,20 @@ class Verifier
 
         $status = $transaction->getStatus();
 
+        // Not mined a day after it was recorded: dropped. Unknown to the node
+        // an hour after it was recorded: made up, a real transaction is sent
+        // before its hash reaches this site. Either way it leaves the queue,
+        // so made-up hashes cannot crowd out real payments for a day each.
         if (TransactionStatus::PENDING == $status) {
-            return $expired ? false : null;
+            if ($age > DAY_IN_SECONDS) {
+                return false;
+            }
+
+            if ($age > HOUR_IN_SECONDS && !self::isKnownToNode($provider, $transactionHash)) {
+                return false;
+            }
+
+            return null;
         }
 
         // A reverted transaction is mined too, but nothing moved.
@@ -233,6 +243,18 @@ class Verifier
         }
 
         return true;
+    }
+
+    /**
+     * Whether the node has the transaction at all, mined or still waiting.
+     * @param Provider $provider
+     * @param string $transactionHash
+     * @return bool
+     */
+    private static function isKnownToNode(Provider $provider, string $transactionHash): bool
+    {
+        // @phpstan-ignore-next-line the EVM provider has web3
+        return !empty($provider->instance->web3->getTransaction($transactionHash));
     }
 
     /**
