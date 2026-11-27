@@ -101,7 +101,8 @@ class Payment
             !$product instanceof \WC_Product ||
             false === $quantity ||
             !$product->is_purchasable() ||
-            $product->get_price() <= 0
+            $product->get_price() <= 0 ||
+            $this->hasExtraCosts($product)
         ) {
             throw new \Exception(esc_html__('This product cannot be bought with an instant payment.', 'cryptopay'));
         }
@@ -111,6 +112,18 @@ class Payment
         }
 
         return [$product, $quantity];
+    }
+
+    /**
+     * An instant payment is quoted and verified at price x quantity, so it
+     * cannot carry tax or shipping: the order would be completed for less
+     * than its total.
+     * @param \WC_Product $product
+     * @return bool
+     */
+    private function hasExtraCosts(\WC_Product $product): bool
+    {
+        return $product->needs_shipping() || (wc_tax_enabled() && $product->is_taxable());
     }
 
     /**
@@ -152,6 +165,10 @@ class Payment
         }
 
         if ($product->get_price() <= 0) {
+            return;
+        }
+
+        if ($this->hasExtraCosts($product)) {
             return;
         }
 
