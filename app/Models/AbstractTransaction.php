@@ -228,9 +228,16 @@ abstract class AbstractTransaction extends AbstractModel
         }
 
         // by id: other records may carry the same hash
-        return (bool) $this->update($updateData, [
+        $updated = (bool) $this->update($updateData, [
             'id' => $tx->getId()
         ]);
+
+        // decided: the amount it was quoted is held for the cool-down only
+        if (!is_null($status)) {
+            Helpers::coolDownQuotedAmount($tx, $this->tableName . ':' . $tx->getId());
+        }
+
+        return $updated;
     }
 
     /**

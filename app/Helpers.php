@@ -34,6 +34,20 @@ class Helpers extends PhHelpers
     private const BUYER_COOKIE = 'cpl_buyer';
 
     /**
+     * Seconds a quote can be paid (two hours). The payment page keeps it alive.
+     * @var int
+     */
+    private const QUOTE_LIFE = 7200;
+
+    /**
+     * Seconds an amount stays reserved after its quote lapsed or its record
+     * was decided (three hours), so a late transfer of it predates any later
+     * quote of it.
+     * @var int
+     */
+    private const AMOUNT_COOL_DOWN = 10800;
+
+    /**
      * @var array<string>
      */
     private static array $integrations = [];
@@ -400,6 +414,10 @@ class Helpers extends PhHelpers
      * stays alive while the page is open, its time is kept), so one open page
      * does not reserve a new amount each time and use up a price point's
      * amounts. A new price replaces the quote and frees its amount.
+     *
+     * A quote that lapsed is not paid any more, but its amount stays reserved
+     * for a cool-down: the buyer may still send it, and nobody else must hold
+     * that amount when his transfer arrives.
      * @param PaymentDataType $data the order's payment amount is the converted
      * amount, it is replaced with the quoted one
      * @return void
@@ -429,10 +447,12 @@ class Helpers extends PhHelpers
 
         // The slot holds the key of this buyer's quote; the amount may have been
         // freed and quoted to someone else since, so the quote names its slot.
-        if (is_array($quote) && ($quote['slot'] ?? null) === $slot) {
+        // A lapsed quote is left to its cool-down.
+        if (is_array($quote) && ($quote['slot'] ?? null) === $slot && self::isLiveQuote($quote)) {
             if (($quote['base'] ?? null) === $baseAmount) {
-                set_transient($current, $quote, 2 * HOUR_IN_SECONDS);
-                set_transient($slot, $current, 2 * HOUR_IN_SECONDS);
+                $quote['expiresAt'] = time() + self::QUOTE_LIFE;
+                set_transient($current, $quote, self::QUOTE_LIFE + self::AMOUNT_COOL_DOWN);
+                set_transient($slot, $current, self::QUOTE_LIFE);
                 $order->setPaymentAmount((float) $quote['paymentAmount']);
                 return;
             }
@@ -461,10 +481,11 @@ class Helpers extends PhHelpers
                 'paymentAmount' => $amount,
                 // a payment must be made after it
                 'quotedAt' => time(),
+                'expiresAt' => time() + self::QUOTE_LIFE,
                 'slot' => $slot,
                 'base' => $baseAmount,
-            ], 2 * HOUR_IN_SECONDS);
-            set_transient($slot, $key, 2 * HOUR_IN_SECONDS);
+            ], self::QUOTE_LIFE + self::AMOUNT_COOL_DOWN);
+            set_transient($slot, $key, self::QUOTE_LIFE);
 
             return;
         }
@@ -485,7 +506,7 @@ class Helpers extends PhHelpers
         $quote = $key ? get_transient($key) : false;
         $token = self::getBuyerToken();
 
-        if (!is_array($quote) || is_null($token)) {
+        if (!is_array($quote) || is_null($token) || !self::isLiveQuote($quote)) {
             return null;
         }
 
@@ -510,13 +531,52 @@ class Helpers extends PhHelpers
     }
 
     /**
-     * A quote pays one transaction only.
-     * @param string $key
+     * Quotes made before they had an end are paid while they are kept.
+     * @param array<string,mixed> $quote
+     * @return bool
+     */
+    private static function isLiveQuote(array $quote): bool
+    {
+        return !is_int($quote['expiresAt'] ?? null) || $quote['expiresAt'] > time();
+    }
+
+    /**
+     * A quote pays one transaction only. Its amount is not free again at once:
+     * the same transfer can still arrive under another hash that no record
+     * names (an EVM "speed up" sends it again with a higher fee). The amount
+     * stays reserved for the record until it is decided, and a cool-down after
+     * that, so such a transfer predates every later quote of the amount and
+     * cannot pay one (Verifier: a payment is made after its quote).
+     * @param string $key the quote's key
+     * @param string $record the record that used it, as "<table>:<id>"
      * @return void
      */
-    public static function consumeQuote(string $key): void
+    public static function consumeQuote(string $key, string $record): void
     {
-        delete_transient($key);
+        // the verifier fails a record whose transaction is still not mined a day later
+        set_transient($key, ['heldFor' => $record], DAY_IN_SECONDS + self::AMOUNT_COOL_DOWN);
+    }
+
+    /**
+     * The record is decided: the amount it held stays reserved for the
+     * cool-down only.
+     * @param TransactionType $transaction
+     * @param string $record the record, as "<table>:<id>"
+     * @return void
+     */
+    public static function coolDownQuotedAmount(TransactionType $transaction, string $record): void
+    {
+        if (true !== $transaction->getParams()->get('amountVerified')) {
+            return;
+        }
+
+        // the same key as the quote's (getQuoteKey)
+        $key = 'cpl_amount_' . md5(self::getQuotedTransfer($transaction));
+        $held = get_transient($key);
+
+        if (is_array($held) && ($held['heldFor'] ?? null) === $record) {
+            set_transient($key, $held, self::AMOUNT_COOL_DOWN);
+        }
     }
 
     /**

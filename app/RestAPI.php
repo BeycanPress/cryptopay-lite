@@ -313,7 +313,7 @@ class RestAPI extends BaseAPI
             // get receiver address
             $receiver = Helpers::getReceiver($this->paymentData);
 
-            $this->paymentData->getModel()->insert([
+            $recordId = $this->paymentData->getModel()->insert([
                 'userId' => $this->currentUserId,
                 'updatedAt' => current_time('mysql'),
                 'createdAt' => current_time('mysql'),
@@ -336,7 +336,7 @@ class RestAPI extends BaseAPI
             }
 
             if ($amountVerified) {
-                Helpers::consumeQuote($quote['key']);
+                Helpers::consumeQuote($quote['key'], $this->paymentData->getModel()->tableName . ':' . $recordId);
             }
 
             // let the integration mark its order as failed
