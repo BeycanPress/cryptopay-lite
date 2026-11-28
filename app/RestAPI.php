@@ -299,6 +299,8 @@ class RestAPI extends BaseAPI
             $amountVerified = !is_null($quote);
             $this->paymentData->getParams()->set('amountVerified', $amountVerified);
             $this->paymentData->getParams()->set('quotedAt', $quote['quotedAt'] ?? null);
+            // the browser that made the record (isRecordOwner)
+            $this->paymentData->getParams()->set('buyer', Helpers::getBuyerHash());
 
             if ($amountVerified) {
                 $this->paymentData->getOrder()->setPaymentAmount((float) $quote['paymentAmount']);
@@ -513,18 +515,59 @@ class RestAPI extends BaseAPI
     }
 
     /**
-     * Several records may carry one hash, so the request's order picks the
-     * record: the payment page sends the order it pays, or the one that
-     * create-transaction made for it.
+     * The record of the request's hash that the requester owns. Several
+     * records may carry one hash, so the request's order picks among them:
+     * the payment page sends the order it pays, or the one that
+     * create-transaction made for it; else the newest one.
      * @return TransactionType|null
      */
     private function getRequestTransaction(): ?TransactionType
     {
         $orderId = $this->paymentData->getOrder()->getId() ?: $this->paymentData->getDynamicData()->get('order.id');
+        $orderId = is_numeric($orderId) ? (int) $orderId : null;
+        $newest = null;
 
-        return $this->paymentData->getModel()->getTransactionByHashAndOrderId(
-            (string) $this->paymentData->getHash(),
-            is_numeric($orderId) ? (int) $orderId : null
+        $transactions = $this->paymentData->getModel()->findBy(
+            ['hash' => (string) $this->paymentData->getHash()],
+            ['id', 'DESC']
+        )->all();
+
+        foreach ($transactions as $transaction) {
+            if (!$this->isRecordOwner($transaction)) {
+                continue;
+            }
+
+            if ($orderId && $transaction->getOrderId() === $orderId) {
+                return $transaction;
+            }
+
+            $newest ??= $transaction;
+        }
+
+        return $newest;
+    }
+
+    /**
+     * A hash is public on the chain, so knowing it does not make a record
+     * yours: only its owner may finish it (the answer carries the order's
+     * links, the order-received URL holds the order key) or set its reminder
+     * e-mail. The owner is the browser that made the record, the logged-in
+     * customer who made it (WooCommerce lets only an order's customer pay
+     * it), or an administrator.
+     * @param TransactionType $transaction
+     * @return bool
+     */
+    private function isRecordOwner(TransactionType $transaction): bool
+    {
+        $buyer = $transaction->getParams()->get('buyer');
+        $requester = Helpers::getBuyerHash();
+
+        if (is_string($buyer) && !is_null($requester) && hash_equals($buyer, $requester)) {
+            return true;
+        }
+
+        return $this->currentUserId > 0 && (
+            $transaction->getUserId() === $this->currentUserId || user_can($this->currentUserId, 'manage_options')
         );
     }
 

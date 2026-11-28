@@ -608,6 +608,17 @@ class Helpers extends PhHelpers
     }
 
     /**
+     * The browser of this request as quotes and records keep it: sha256 of its
+     * token, null when it has none.
+     * @return string|null
+     */
+    public static function getBuyerHash(): ?string
+    {
+        $token = self::getBuyerToken();
+        return is_null($token) ? null : hash('sha256', $token);
+    }
+
+    /**
      * @return string|null
      */
     private static function getBuyerToken(): ?string
