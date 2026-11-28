@@ -338,7 +338,11 @@ class RestAPI extends BaseAPI
             }
 
             if ($amountVerified) {
-                Helpers::consumeQuote($quote['key'], $this->paymentData->getModel()->tableName . ':' . $recordId);
+                Helpers::consumeQuote(
+                    $quote['key'],
+                    $this->paymentData->getModel()->tableName . ':' . $recordId,
+                    is_string($quote['held'] ?? null) ? $quote['held'] : null
+                );
             }
 
             // let the integration mark its order as failed

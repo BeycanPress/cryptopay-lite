@@ -48,6 +48,14 @@ class Helpers extends PhHelpers
     private const AMOUNT_COOL_DOWN = 10800;
 
     /**
+     * Amounts of one network and currency one client (getClientKey()) may
+     * hold at once: quoted, lapsed and cooling down, or held for a record. A
+     * stablecoin price has 9999 amounts, so one client never holds one.
+     * @var int
+     */
+    private const CLIENT_AMOUNTS = 200;
+
+    /**
      * @var array<string>
      */
     private static array $integrations = [];
@@ -418,6 +426,9 @@ class Helpers extends PhHelpers
      * A quote that lapsed is not paid any more, but its amount stays reserved
      * for a cool-down: the buyer may still send it, and nobody else must hold
      * that amount when his transfer arrives.
+     *
+     * Every held amount counts against the client that drew it, so one client
+     * cannot hold all the amounts of a price (CLIENT_AMOUNTS).
      * @param PaymentDataType $data the order's payment amount is the converted
      * amount, it is replaced with the quoted one
      * @return void
@@ -453,11 +464,26 @@ class Helpers extends PhHelpers
                 $quote['expiresAt'] = time() + self::QUOTE_LIFE;
                 set_transient($current, $quote, self::QUOTE_LIFE + self::AMOUNT_COOL_DOWN);
                 set_transient($slot, $current, self::QUOTE_LIFE);
+                // the client's list may have ended before this quote's hold
+                $ledger = $quote['held'] ?? null;
+                if (is_string($ledger) && !in_array($current, (array) get_transient($ledger), true)) {
+                    self::holdFor($ledger, $current);
+                }
                 $order->setPaymentAmount((float) $quote['paymentAmount']);
                 return;
             }
 
             delete_transient($current);
+        }
+
+        if (!$ledger = self::getHeldListKey($data)) {
+            throw new \Exception(esc_html__('The payment amount could not be calculated.', 'cryptopay'));
+        }
+
+        [$held, $stale] = self::getHeldAmounts($ledger);
+
+        if (count($held) >= self::CLIENT_AMOUNTS) {
+            throw new \Exception(esc_html__('Too many payment requests, please try again later.', 'cryptopay'));
         }
 
         for ($i = 0; $i < 20; $i++) {
@@ -484,8 +510,11 @@ class Helpers extends PhHelpers
                 'expiresAt' => time() + self::QUOTE_LIFE,
                 'slot' => $slot,
                 'base' => $baseAmount,
+                // the client's list of held amounts (getHeldAmounts)
+                'held' => $ledger,
             ], self::QUOTE_LIFE + self::AMOUNT_COOL_DOWN);
             set_transient($slot, $key, self::QUOTE_LIFE);
+            self::holdFor($ledger, $key, $stale);
 
             return;
         }
@@ -549,12 +578,18 @@ class Helpers extends PhHelpers
      * cannot pay one (Verifier: a payment is made after its quote).
      * @param string $key the quote's key
      * @param string $record the record that used it, as "<table>:<id>"
+     * @param string|null $held the quote's list of its client's held amounts
      * @return void
      */
-    public static function consumeQuote(string $key, string $record): void
+    public static function consumeQuote(string $key, string $record, ?string $held = null): void
     {
         // the verifier fails a record whose transaction is still not mined a day later
-        set_transient($key, ['heldFor' => $record], DAY_IN_SECONDS + self::AMOUNT_COOL_DOWN);
+        set_transient($key, ['heldFor' => $record, 'held' => $held], DAY_IN_SECONDS + self::AMOUNT_COOL_DOWN);
+
+        // still counted for the client that drew it
+        if (is_string($held)) {
+            self::holdFor($held, $key);
+        }
     }
 
     /**
@@ -857,6 +892,78 @@ class Helpers extends PhHelpers
         } catch (\Throwable $th) {
             return null;
         }
+    }
+
+    /**
+     * Where the keys of the amounts this request's client drew on one network
+     * and currency are listed.
+     * @param PaymentDataType $data
+     * @return string|null
+     */
+    private static function getHeldListKey(PaymentDataType $data): ?string
+    {
+        try {
+            $network = $data->getNetwork();
+            $currency = $data->getOrder()->getPaymentCurrency();
+
+            if (is_null($currency)) {
+                return null;
+            }
+
+            return 'cpl_held_' . md5(implode('|', [
+                self::getClientKey(),
+                $network->getCode(),
+                (string) $network->getId(),
+                strtoupper($currency->getSymbol()),
+                strtolower((string) $currency->getAddress()),
+            ]));
+        } catch (\Throwable $th) {
+            return null;
+        }
+    }
+
+    /**
+     * The listed amounts that are still reserved for the list's client (a
+     * quote, lapsed or not, or a record's hold), and the listed ones that are
+     * not any more (replaced, expired, or drawn by another client since).
+     * @param string $ledger the list's key
+     * @return array{0: array<string>, 1: array<string>}
+     */
+    private static function getHeldAmounts(string $ledger): array
+    {
+        $keys = get_transient($ledger);
+        $keys = is_array($keys) ? array_values(array_filter($keys, 'is_string')) : [];
+
+        // one query for all of them while transients are kept in wp_options
+        if ($keys && !wp_using_ext_object_cache() && function_exists('wp_prime_option_caches')) {
+            wp_prime_option_caches(array_merge(
+                array_map(fn (string $key): string => '_transient_' . $key, $keys),
+                array_map(fn (string $key): string => '_transient_timeout_' . $key, $keys)
+            ));
+        }
+
+        $held = array_values(array_filter($keys, function (string $key) use ($ledger): bool {
+            $hold = get_transient($key);
+            return is_array($hold) && ($hold['held'] ?? null) === $ledger;
+        }));
+
+        return [$held, array_values(array_diff($keys, $held))];
+    }
+
+    /**
+     * Lists an amount for the client that drew it. The list lasts as long as
+     * the longest hold (a record's) from its last change.
+     * @param string $ledger the list's key
+     * @param string $key the amount's key
+     * @param array<string> $stale listed keys to drop
+     * @return void
+     */
+    private static function holdFor(string $ledger, string $key, array $stale = []): void
+    {
+        $keys = get_transient($ledger);
+        $keys = array_diff(is_array($keys) ? $keys : [], $stale, [$key]);
+        $keys[] = $key;
+        set_transient($ledger, array_values($keys), DAY_IN_SECONDS + self::AMOUNT_COOL_DOWN);
     }
 
     /**
