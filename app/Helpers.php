@@ -628,14 +628,14 @@ class Helpers extends PhHelpers
     }
 
     /**
-     * Counts calls per client address in a fixed ten minute window.
+     * Counts calls per client (see getClientKey()) in a fixed ten minute window.
      * @param string $bucket transient prefix of the counted action
      * @param int $max calls allowed in a window
      * @return bool true when this call is over the limit
      */
     public static function isRateLimited(string $bucket, int $max): bool
     {
-        $key = $bucket . md5((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+        $key = $bucket . md5(self::getClientKey());
         $window = get_transient($key);
         $window = is_array($window) ? $window : ['count' => 0, 'start' => time()];
 
@@ -647,6 +647,32 @@ class Helpers extends PhHelpers
         set_transient($key, $window, max(1, $window['start'] + 10 * MINUTE_IN_SECONDS - time()));
 
         return false;
+    }
+
+    /**
+     * The client a request is counted for: REMOTE_ADDR only, a forwarded header
+     * can be forged. An IPv6 address counts by its /64, the block one
+     * subscriber usually gets whole; an IPv4 address written as IPv6 counts as
+     * that IPv4 address.
+     * @return string
+     */
+    public static function getClientKey(): string
+    {
+        $packed = @inet_pton(trim((string) ($_SERVER['REMOTE_ADDR'] ?? '')));
+
+        if (false === $packed) {
+            return 'unknown';
+        }
+
+        if (16 === strlen($packed)) {
+            if (str_starts_with($packed, str_repeat("\0", 10) . "\xff\xff")) {
+                return (string) inet_ntop(substr($packed, 12));
+            }
+
+            return (string) inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8)) . '/64';
+        }
+
+        return (string) inet_ntop($packed);
     }
 
     /**
