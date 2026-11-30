@@ -90,7 +90,8 @@ abstract class Plugin
             register_uninstall_hook(Helpers::getProp('pluginFile'), [get_called_class(), 'uninstall']);
         }
 
-        Helpers::ajaxAction($this, 'bpDismissNotice');
+        // logged-in admins only: no nopriv handler
+        add_action('wp_ajax_bpDismissNotice', [$this, 'bpDismissNotice']);
 
         add_action('admin_init', function (): void {
             new Plugins();
