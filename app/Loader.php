@@ -132,6 +132,42 @@ class Loader extends PluginHero\Plugin
             delete_option(Helpers::getProp('settingKey'));
             delete_option('woocommerce_cryptopay_lite_settings');
             (new Models\OrderTransaction())->drop();
+
+            // the debug log holds order and customer data
+            $pluginKey = Helpers::getProp('pluginKey');
+            self::deleteLogDir($pluginKey);
+            delete_option($pluginKey . '_log_dir');
+        }
+    }
+
+    /**
+     * Removes the uploads folder of the debug log. The folder name comes from an
+     * option, so only a name the plugin itself creates is accepted.
+     * @param string $pluginKey
+     * @return void
+     */
+    private static function deleteLogDir(string $pluginKey): void
+    {
+        $name = (string) get_option($pluginKey . '_log_dir');
+
+        if (!preg_match('/^' . preg_quote($pluginKey, '/') . '-logs-[A-Za-z0-9-]+$/', $name)) {
+            return;
+        }
+
+        $dir = trailingslashit(wp_upload_dir(null, false)['basedir']) . $name;
+
+        if (!is_dir($dir)) {
+            return;
+        }
+
+        if (!function_exists('WP_Filesystem')) {
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+        }
+
+        global $wp_filesystem; // phpcs:ignore
+
+        if (WP_Filesystem() && $wp_filesystem) { // phpcs:ignore
+            $wp_filesystem->rmdir($dir, true); // phpcs:ignore
         }
     }
 }
