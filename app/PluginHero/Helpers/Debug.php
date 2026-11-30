@@ -97,7 +97,8 @@ trait Debug
         $option = self::getProp('pluginKey') . '_log_dir';
 
         if (!$name = get_option($option)) {
-            $name = self::getProp('pluginKey') . '-logs-' . wp_generate_password(24, false);
+            // wp_generate_password() does not exist yet while the plugins load
+            $name = self::getProp('pluginKey') . '-logs-' . bin2hex(random_bytes(12));
             update_option($option, $name, false);
         }
 
