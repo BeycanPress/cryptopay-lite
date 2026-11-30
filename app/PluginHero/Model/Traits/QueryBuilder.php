@@ -131,43 +131,53 @@ trait QueryBuilder
     protected function parsePredicates(array $predicates): self
     {
         $type = 'AND';
-        if (empty($predicates)) {
-            return $this;
-        }
+        $operators = ['=', '!=', '<>', '<', '>', '<=', '>=', 'LIKE', 'IN', 'NOT IN', 'IS', 'IS NOT', 'BETWEEN'];
 
         foreach ($predicates as $columnName => $parameter) {
-            if (is_array($parameter)) {
+            $condition = '=';
+            $isPredicate = is_array($parameter);
+
+            if ($isPredicate && is_int($columnName)) {
                 $predicate = $parameter;
                 $columnName = $predicate[0];
                 $condition = mb_strtoupper($predicate[1], 'UTF-8');
                 $parameter = $predicate[2];
                 $type = isset($predicate[3]) ? mb_strtoupper($predicate[3], 'UTF-8') : $type;
-                $parameterType = $this->getParameterType($parameter);
-                if ('IN' == $condition || 'NOT IN' == $condition) {
-                    if (is_array($parameter) && empty($parameter)) {
-                        continue;
-                    }
-                    $parameter = array_map(function ($parameter) {
-                        return "'$parameter'";
-                    }, $parameter);
-                    $parameterType = '(' . implode(',', $parameter) . ')';
-                    $parameter = null;
-                } elseif ('LIKE' == $condition) {
-                    $parameterType = "'%" . $this->db->esc_like($parameter) . "%'";
-                    $parameter = null;
-                } elseif ('NULL' == $parameterType) {
-                    $parameter = null;
-                } elseif ('BETWEEN' == $condition) {
-                    $parameterType = $this->getParameterType($parameter[0])
-                    . ' AND ' . $this->getParameterType($parameter[1]);
-                }
-                $predicate = "`$columnName` $condition $parameterType";
+                $type = 'OR' === $type ? 'OR' : 'AND';
             } else {
                 $type = 'AND';
-                $parameterType = $this->getParameterType($parameter);
-                $predicate = "`$columnName` = $parameterType";
             }
-            $this->addWhere($predicate, $parameter, $type);
+
+            // Column and operator end up in the SQL text, where prepare() cannot protect them. An array under a
+            // column name is no predicate: only a request can put it there. Nothing matches any of these.
+            if (
+                !array_key_exists($columnName, $this->columns)
+                || !in_array($condition, $operators, true)
+                || is_array($parameter) !== in_array($condition, ['IN', 'NOT IN', 'BETWEEN'], true)
+            ) {
+                $this->addWhere('1 = 0', null, $type);
+                continue;
+            }
+
+            $parameterType = $this->getParameterType($parameter);
+            if ('IN' == $condition || 'NOT IN' == $condition) {
+                if (empty($parameter)) {
+                    continue;
+                }
+                $parameter = array_map('strval', array_values($parameter));
+                $parameterType = '(' . implode(',', array_fill(0, count($parameter), '%s')) . ')';
+            } elseif ('LIKE' == $condition) {
+                $parameterType = '%s';
+                $parameter = '%' . $this->db->esc_like((string) $parameter) . '%';
+            } elseif ('BETWEEN' == $condition) {
+                $parameter = array_values($parameter);
+                $parameterType = $this->getParameterType($parameter[0])
+                . ' AND ' . $this->getParameterType($parameter[1]);
+            } elseif ($isPredicate && 'NULL' == $parameterType) {
+                $parameter = null;
+            }
+
+            $this->addWhere("`$columnName` $condition $parameterType", $parameter, $type);
         }
 
         return $this;
