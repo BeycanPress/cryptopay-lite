@@ -116,10 +116,16 @@ class Table extends \WP_List_Table
         $paged = isset($_GET['paged']) ? absint($_GET['paged']) : 1;
         $offset = (($paged - 1) * $this->perPage);
 
+        // only a column this table offers for sorting, and only asc/desc
         if (isset($_GET['orderby'])) {
-            $orderBy = sanitize_text_field($_GET['orderby']);
-            $order = isset($_GET['order']) ? sanitize_text_field($_GET['order']) : 'desc';
-            $this->setOrderQuery([$orderBy, $order]);
+            $orderBy = sanitize_text_field(wp_unslash($_GET['orderby']));
+            $order = isset($_GET['order']) && 'asc' === strtolower(sanitize_text_field(wp_unslash($_GET['order'])))
+                ? 'asc'
+                : 'desc';
+
+            if (isset($this->sortableColumns[$orderBy])) {
+                $this->setOrderQuery([$orderBy, $order]);
+            }
         }
 
         if ($customDataList) {

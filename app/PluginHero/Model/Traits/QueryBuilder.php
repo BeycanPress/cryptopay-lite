@@ -280,13 +280,13 @@ trait QueryBuilder
      */
     protected function orderBy(string $column, string $predicate): self
     {
-        // ORDER BY cannot be bound by prepare(), so only a column of this model
-        // and a fixed direction are accepted (both can come from the URL).
-        $predicate = strtoupper($predicate);
-        if (!isset($this->columns[$column]) || !in_array($predicate, ['ASC', 'DESC'], true)) {
-            return $this;
+        // Both end up in the SQL text, where prepare() cannot protect them:
+        // only a column of this table and ASC/DESC are accepted.
+        if (!array_key_exists($column, $this->columns)) {
+            $column = 'id';
         }
 
+        $predicate = 'ASC' === strtoupper($predicate) ? 'ASC' : 'DESC';
         $this->queryText .= " ORDER BY `$column` $predicate ";
         return $this;
     }
