@@ -184,6 +184,21 @@ class Payment
 
             $html = Hook::callFilter('before_html', '', $this->config);
 
+            if ($loading) {
+                // Defines the <cp-svg-loader> of views/svg-loading.php. It is kept out
+                // of the HTML, which add-ons echo through ksesEcho() (no <script>).
+                wp_add_inline_script($mainJsKey, "if (!customElements.get('cp-svg-loader')) {
+    class CPSVGLoader extends HTMLElement {
+        constructor() {
+            super();
+            const shadowRoot = this.attachShadow({ mode: 'open' });
+            shadowRoot.appendChild(document.getElementById('cp-loading-svg').content.cloneNode(true));
+        }
+    }
+    customElements.define('cp-svg-loader', CPSVGLoader);
+}", 'before');
+            }
+
             $html .= Helpers::view('cryptopay', [
                 'loading' => $loading,
                 'addon' => $this->addon,

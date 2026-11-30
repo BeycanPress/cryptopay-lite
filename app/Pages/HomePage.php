@@ -42,6 +42,11 @@ class HomePage extends Page
      */
     public function page(): void
     {
-        Helpers::viewEcho('pages/home-page/index');
+        Helpers::viewEcho('pages/home-page/index', [], [
+            'iframe' => [
+                'width' => true, 'height' => true, 'src' => true, 'title' => true, 'frameborder' => true,
+                'allow' => true, 'allowfullscreen' => true,
+            ],
+        ]);
     }
 }

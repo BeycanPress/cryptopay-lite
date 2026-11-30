@@ -17,6 +17,7 @@ class Loader extends PluginHero\Plugin
             'textDomain' => 'cryptopay',
             'pluginKey' => 'cryptopay_lite',
             'settingKey' => 'cryptopay_lite_settings',
+            'allowedHtml' => ['cp-svg-loader' => []],
         ]);
 
         Helpers::feedback(true, 'cryptopay-wc-lite');

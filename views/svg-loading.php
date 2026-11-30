@@ -81,16 +81,3 @@
 </template>
 
 <cp-svg-loader></cp-svg-loader>
-
-<script>
-    if (!customElements.get('cp-svg-loader')) {
-        class CPSVGLoader extends HTMLElement {
-            constructor() {
-                super();
-                const shadowRoot = this.attachShadow({ mode: 'open' });
-                shadowRoot.appendChild(document.getElementById('cp-loading-svg').content.cloneNode(true));
-            }
-        }
-        customElements.define('cp-svg-loader', CPSVGLoader);
-    }
-</script>
