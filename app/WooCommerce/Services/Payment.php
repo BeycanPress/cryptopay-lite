@@ -17,6 +17,8 @@ use BeycanPress\CryptoPayLite\Types\Network\NetworkType;
 use BeycanPress\CryptoPayLite\Types\Network\CurrencyType;
 use BeycanPress\CryptoPayLite\Types\Data\PaymentDataType;
 use BeycanPress\CryptoPayLite\Types\Transaction\ParamsType;
+// Exceptions
+use BeycanPress\CryptoPayLite\Exceptions\InitializeException;
 
 class Payment
 {
@@ -43,7 +45,6 @@ class Payment
         // CryptoPay Payment Hooks
         Hook::addFilter('payment_redirect_urls_woocommerce', [$this, 'paymentRedirectUrls']);
         Hook::addFilter('before_payment_started_woocommerce', [$this, 'beforePaymentStarted']);
-        Hook::addFilter('before_payment_finished_woocommerce', [$this, 'beforePaymentFinished']);
         Hook::addAction('payment_finished_woocommerce', [$this, 'paymentFinished']);
     }
 
@@ -56,18 +57,15 @@ class Payment
         $paymentCurrency = $data->getOrder()->getPaymentCurrency();
 
         if ($data->getParams()->get('instant')) {
-            $quantity = $data->getParams()->get('quantity');
-            $productId = $data->getParams()->get('productId');
-
-            $product = wc_get_product($productId);
+            [$product, $quantity] = $this->getInstantProduct($data, true);
 
             $data->setOrder(OrderType::fromArray([
                 'currency' => get_woocommerce_currency(),
-                'amount' => $product->get_price() * $quantity,
+                'amount' => (float) $product->get_price() * $quantity,
                 'paymentCurrency' => $paymentCurrency->toArray()
             ]));
         } elseif ($data->getOrder()->getId()) {
-            $order = wc_get_order($data->getOrder()->getId());
+            $order = $this->getPayableOrder($data);
 
             $data->setOrder(OrderType::fromArray([
                 'id' => $order->get_id(),
@@ -78,6 +76,82 @@ class Payment
         }
 
         return $data;
+    }
+
+    /**
+     * Instant payments are taken only while the setting is on, and only for a
+     * product that can really be bought in a whole, positive quantity.
+     * @param PaymentDataType $data
+     * @param bool $checkStock stock is checked before the payment, not after
+     * the money has already moved
+     * @return array{0: \WC_Product, 1: int}
+     */
+    private function getInstantProduct(PaymentDataType $data, bool $checkStock): array
+    {
+        if (!Helpers::getSetting('acceptInstantPayments')) {
+            throw new \Exception(esc_html__('Instant payments are not accepted.', 'cryptopay'));
+        }
+
+        $product = wc_get_product(absint($data->getParams()->get('productId')));
+        $quantity = filter_var($data->getParams()->get('quantity'), FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1]
+        ]);
+
+        if (
+            !$product instanceof \WC_Product ||
+            false === $quantity ||
+            !$product->is_purchasable() ||
+            $product->get_price() <= 0 ||
+            $this->hasExtraCosts($product)
+        ) {
+            throw new \Exception(esc_html__('This product cannot be bought with an instant payment.', 'cryptopay'));
+        }
+
+        if ($checkStock && (!$product->is_in_stock() || !$product->has_enough_stock($quantity))) {
+            throw new \Exception(esc_html__('This product is out of stock.', 'cryptopay'));
+        }
+
+        return [$product, $quantity];
+    }
+
+    /**
+     * An instant payment is quoted and verified at price x quantity, so it
+     * cannot carry tax or shipping: the order would be completed for less
+     * than its total.
+     * @param \WC_Product $product
+     * @return bool
+     */
+    private function hasExtraCosts(\WC_Product $product): bool
+    {
+        return $product->needs_shipping() || (wc_tax_enabled() && $product->is_taxable());
+    }
+
+    /**
+     * An existing order can be paid only if it is a CryptoPay order that still
+     * waits for its payment and, when it has a customer, only by that customer;
+     * a guest order only with its order key, as WooCommerce itself asks.
+     * @param PaymentDataType $data
+     * @return \WC_Order
+     */
+    private function getPayableOrder(PaymentDataType $data): \WC_Order
+    {
+        $order = wc_get_order($data->getOrder()->getId());
+
+        if (
+            !$order instanceof \WC_Order ||
+            Gateway::ID !== $order->get_payment_method() ||
+            !$order->has_status(['pending', 'failed', 'on-hold']) ||
+            $order->get_total() <= 0 ||
+            ($order->get_customer_id() && $order->get_customer_id() !== $data->getUserId()) ||
+            (!$order->get_customer_id() && !hash_equals(
+                $order->get_order_key(),
+                (string) $data->getParams()->get('orderKey')
+            ))
+        ) {
+            throw new \Exception(esc_html__('This order cannot be paid.', 'cryptopay'));
+        }
+
+        return $order;
     }
 
     /**
@@ -96,6 +170,10 @@ class Payment
         }
 
         if ($product->get_price() <= 0) {
+            return;
+        }
+
+        if ($this->hasExtraCosts($product)) {
             return;
         }
 
@@ -158,7 +236,10 @@ class Payment
             Gateway::ID == $paymentMethod && wp_doing_ajax() &&
             'checkout' == Helpers::getSetting('paymentReceivingArea')
         ) {
-            WC()->session->set('cp_posted_data', array_merge($_POST, $data));
+            // The session is stored in plain text in the database, so the
+            // account password is never kept there. It is read again from the
+            // checkout form sent with the payment, when the order is created.
+            WC()->session->set('cp_posted_data', self::withoutPasswords(array_merge($_POST, $data)));
 
             if (!is_user_logged_in()) {
                 $guestCheckout = 'yes' === get_option('woocommerce_enable_guest_checkout');
@@ -223,22 +304,54 @@ class Payment
                 $network = json_decode($request->getParam('cp_network'));
                 $currency = json_decode($request->getParam('cp_currency'));
 
+                // only a network and a currency this site offers
+                $network = Helpers::resolveNetwork(NetworkType::fromObject(is_object($network) ? $network : null));
+                $currency = $network ? Helpers::resolveCurrency(
+                    $network,
+                    CurrencyType::fromObject(is_object($currency) ? $currency : null)
+                ) : null;
+
+                if (!$network || !$currency) {
+                    Response::error(esc_html__('This network or currency is not available!', 'cryptopay'));
+                }
+
                 $order = OrderType::fromArray([
                     'amount' => (float) \WC()->cart->total,
                     'currency' => get_woocommerce_currency()
-                ])->setPaymentCurrency(CurrencyType::fromObject($currency));
+                ])->setPaymentCurrency($currency);
 
-                $init = (new CryptoPay('woocommerce'))->setOrder($order)
-                    ->setParams(ParamsType::fromObject($params))
-                    ->init(NetworkType::fromObject($network));
+                try {
+                    $init = (new CryptoPay('woocommerce'))->setOrder($order)
+                        ->setParams(ParamsType::fromObject($params))
+                        ->init($network);
 
-                Response::success(esc_html__('Success', 'cryptopay'), [
-                    'init' => $init->prepareForJsSide()
-                ]);
+                    Response::success(esc_html__('Success', 'cryptopay'), [
+                        'init' => $init->prepareForJsSide()
+                    ]);
+                } catch (InitializeException $e) {
+                    Response::error($e->getMessage());
+                }
             }
 
             Response::success();
         }
+    }
+
+    /**
+     * @param array<mixed> $data
+     * @return array<mixed> the data without any password field
+     */
+    public static function withoutPasswords(array $data): array
+    {
+        foreach ($data as $key => $value) {
+            if (false !== stripos((string) $key, 'password')) {
+                unset($data[$key]);
+            } elseif (is_array($value)) {
+                $data[$key] = self::withoutPasswords($value);
+            }
+        }
+
+        return $data;
     }
 
     /**
@@ -262,7 +375,7 @@ class Payment
     {
         try {
             if ($data->getParams()->get('instant')) {
-                $product = wc_get_product($data->getParams()->get('productId'));
+                [$product, $quantity] = $this->getInstantProduct($data, false);
 
                 $order = wc_create_order();
 
@@ -289,8 +402,8 @@ class Payment
                 }
 
                 // set order items
-                $order->add_product($product, $data->getParams()->get('quantity'), [
-                    'total' => ($product->get_price() * $data->getParams()->get('quantity')),
+                $order->add_product($product, $quantity, [
+                    'total' => ((float) $product->get_price() * $quantity),
                 ]);
 
                 // set order totals
@@ -303,45 +416,39 @@ class Payment
                 $order->set_payment_method(Gateway::ID);
                 $order->set_payment_method_title('CryptoPay Instant');
 
-                $order->update_status('wc-on-hold');
-
                 // save order
                 $data->getOrder()->setId($order->save());
 
                 $data->getDynamicData()->set('order', [
                     'id' => $data->getOrder()->getId(),
                 ]);
+
+                // the amount the payment was calculated for, as in init()
+                $data->getOrder()->setAmount((float) $product->get_price() * $quantity)
+                    ->setCurrency(get_woocommerce_currency());
             } else {
                 // Set posted data
                 $_POST = (array) $data->getDynamicData()->get('wcForm');
 
                 if (!$data->getOrder()->getId()) {
                     $postedData = WC()->session->get('cp_posted_data');
+                    $postedData['account_password'] = $_POST['account_password'] ?? '';
                     $order = $this->checkout->createOrder($data->getUserId(), $postedData);
+                    WC()->session->set('cp_posted_data', null);
                     $data->getOrder()->setId($order->get_id());
                     $data->getDynamicData()->set('order', [
                         'id' => $data->getOrder()->getId(),
                     ]);
                 } else {
-                    $order = wc_get_order($data->getOrder()->getId());
-                    $order->update_status('wc-on-hold');
+                    $order = $this->getPayableOrder($data);
                 }
+
+                // the real order total, never the one in the request
+                $data->getOrder()->setAmount((float) $order->get_total())
+                    ->setCurrency($order->get_currency());
             }
         } catch (\Exception $e) {
-            Response::error($e->getMessage(), 'ORDER_CREATION_ERROR', $e->getTrace());
-        }
-
-        return $data;
-    }
-
-    /**
-     * @param PaymentDataType $data
-     * @return PaymentDataType
-     */
-    public function beforePaymentFinished(PaymentDataType $data): PaymentDataType
-    {
-        if (!$data->getOrder()->getId()) {
-            $data->getOrder()->setId($data->getDynamicData()->get('order.id'));
+            Response::error($e->getMessage(), 'ORDER_CREATION_ERROR');
         }
 
         return $data;

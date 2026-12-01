@@ -18,6 +18,7 @@
             type: 'post',
             data: {
                 action: 'bpDismissNotice',
+                _ajax_nonce: '<?php echo esc_attr(wp_create_nonce('bp_dismiss_notice')); ?>',
                 id: '<?php echo esc_attr($id); ?>'
             },
             success: function () {

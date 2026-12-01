@@ -60,6 +60,22 @@ class Converter
             );
         }
 
+        // Helpers::issueQuote() adds the random last digits that make it unique.
         return Helpers::toFixed($paymentAmount, 6);
+    }
+
+    /**
+     * How many millionths a quote may add to the amount, to make it unique.
+     * A stablecoin quote equals the order total, so every buyer of the same
+     * total competes for the same amounts: it gets up to 0.009999 (less than
+     * a cent). Any other currency gets up to 0.000099 of a unit, as before.
+     * @param PaymentDataType $data
+     * @return int
+     */
+    public static function getDustRange(PaymentDataType $data): int
+    {
+        $order = $data->getOrder();
+        $converter = new CurrencyConverter('CryptoCompare');
+        return $converter->isStableCoin($order->getCurrency(), $order->getPaymentCurrency()->getSymbol()) ? 9999 : 99;
     }
 }

@@ -4,8 +4,8 @@ Tags: WooCommerce, Cryptocurrency, Payment, Gateway, Bitcoin
 Requires at least: 5.0
 Tested up to: 7.0
 Requires PHP: 8.1
-Stable Tag: 2.4.0
-Version: 2.4.0
+Stable Tag: 2.4.1
+Version: 2.4.1
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -165,6 +165,33 @@ See: **<a href="https://beycanpress.gitbook.io/cryptopay-docs/installation" targ
 Yes, our plugin comes with WooCommerce crypto payment gateway support by default. In this way, you can easily accept crypto payments in WooCommerce.
 
 == Changelog ==
+
+= 2.4.1 =
+* Security: Payments are verified only against the networks, tokens and amounts the site itself provides, never against values sent by the browser
+* Security: A transaction can complete only one order, and only once
+* Security: Instant payments are refused while the setting is off, and the product and quantity are validated
+* Security: An existing order can be paid only while it awaits payment and only by its own customer
+* Security: Permission checks for the deactivation feedback and notice endpoints, and no internal details in error responses
+* Security: The transaction lists escape stored data, the transaction search is safe against SQL injection, and deleting records or logs needs a nonce
+* Security: The debug log moved out of the plugin folder into a protected uploads folder
+* Fixed: The transaction list no longer breaks on records without currency decimals
+* Fixed: A payment still waiting for blockchain confirmation was marked as failed. It is now left to the verifier, which also checks payments made without a reminder e-mail
+* Security: A quote is bound to its buyer and a transaction to the order it pays, so another buyer's payment can no longer be claimed
+* Security: Anonymous quote and transaction calls are rate limited (an IPv6 /64 counts as one client), and one client can no longer hold every amount of a price
+* Security: Only the buyer can finish a payment record and get the order's links, and a hash posted by someone else no longer blocks the buyer
+* Security: Running the pending transaction verifier needs the cron secret or an admin
+* Security: Reverted token transfers and approve() calls are not accepted as payments
+* Security: Instant payments no longer complete orders without tax or shipping
+* Security: REST requests need a nonce to act as the logged-in user, and a guest order needs its order key
+* Security: The checkout account password is no longer kept in plain text
+* Security: Saving, importing, exporting and resetting the settings needs the settings page capability and a valid nonce
+* Security: The list tables sort only by their own columns, queries no longer put request values into the SQL text, escaped output uses a fixed allowlist, and the REST middleware covers its routes in any letter case
+* Fixed: An RPC timeout or rate limit no longer fails a real payment, made-up hashes no longer wait in the verifier queue, and one unknown transaction no longer halts the verifier
+* Fixed: The price refresh no longer reserves a new payment amount every 30 seconds, and a freed amount is not handed to the next buyer at once
+* Fixed: A log entry while the plugins load no longer ends in a fatal error, and uninstalling with data deletion also removes the debug log
+* Fixed: Old records no longer send requests to their stored RPC URL
+* Removed: Vendor test, example, benchmark and docker folders from the shipped plugin
+* Note: Payments started before 2.4.1 and still waiting are not completed automatically. Check them in the transaction list
 
 = 2.4.0 =
 * Added: Setup wizard that runs on activation and walks you through everything needed to appear at checkout

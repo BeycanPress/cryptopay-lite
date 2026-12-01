@@ -5,11 +5,6 @@ use BeycanPress\CryptoPayLite\Settings\EvmChains;
 use BeycanPress\CryptoPayLite\Services\SetupStatus;
 
 /**
- * Every step lives in this one file on purpose. The view helper runs each
- * rendered view through wp_kses separately, and its allowed-attribute list is
- * derived from the first occurrence of each tag, so splitting the steps out
- * would silently drop things like `checked` on a checkbox.
- *
  * @var string $step
  * @var array<string> $steps
  * @var array<string> $errors

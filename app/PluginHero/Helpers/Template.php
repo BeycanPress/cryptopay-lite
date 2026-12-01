@@ -13,8 +13,93 @@ trait Template
      */
     public static function ksesEcho(string $html, array $allowedHtml = []): void
     {
-        $allowedHtml = array_merge_recursive(self::parseAllowedHtml($html), $allowedHtml);
-        echo wp_kses($html, array_merge_recursive(wp_kses_allowed_html('post'), $allowedHtml));
+        // The allowlist is fixed. It used to be built from the HTML being
+        // filtered, which let every tag and attribute of the input through,
+        // <script> and on* handlers included. A caller that needs more passes
+        // it explicitly, a plugin declares it (see allowedHtml()).
+        $allowed = self::allowedHtml();
+
+        foreach ($allowedHtml as $tag => $attributes) {
+            $allowed[$tag] = array_merge(
+                is_array($allowed[$tag] ?? null) ? $allowed[$tag] : [],
+                is_array($attributes) ? $attributes : []
+            );
+        }
+
+        // SVG animation values can set an href: check them like URLs. A list of
+        // values is judged by its first one, see animate in allowedHtml().
+        $uriAttributes = fn(array $attributes): array => array_merge($attributes, ['values', 'from', 'to', 'by']);
+        add_filter('wp_kses_uri_attributes', $uriAttributes);
+        echo wp_kses($html, $allowed);
+        remove_filter('wp_kses_uri_attributes', $uriAttributes);
+    }
+
+    /**
+     * What views need on top of post content: form controls, inline styles and
+     * inline SVG. A plugin whose HTML has tags of its own (a custom element, say)
+     * adds them with the allowedHtml property of its Plugin constructor:
+     * 'allowedHtml' => ['my-element' => ['src' => true]]
+     * @return array<string,array<string,mixed>>
+     */
+    private static function allowedHtml(): array
+    {
+        $common = [
+            'id' => true,
+            'class' => true,
+            'style' => true,
+            'title' => true,
+            'role' => true,
+            'data-*' => true,
+            'aria-label' => true,
+            'aria-labelledby' => true,
+        ];
+
+        $tags = [
+            'form' => ['action' => true, 'method' => true, 'enctype' => true, 'name' => true],
+            'input' => [
+                'type' => true, 'name' => true, 'value' => true, 'placeholder' => true, 'size' => true,
+                'spellcheck' => true, 'autocomplete' => true, 'required' => true, 'checked' => true,
+                'disabled' => true, 'readonly' => true, 'min' => true, 'max' => true, 'step' => true,
+            ],
+            'select' => ['name' => true, 'multiple' => true, 'required' => true, 'disabled' => true],
+            'option' => ['value' => true, 'selected' => true, 'disabled' => true],
+            'textarea' => ['placeholder' => true, 'required' => true],
+            'style' => [],
+            'template' => [],
+            'svg' => [
+                'width' => true, 'height' => true, 'viewbox' => true, 'preserveaspectratio' => true,
+                'xmlns' => true, 'fill' => true,
+            ],
+            'g' => ['fill' => true],
+            'defs' => [],
+            'clippath' => [],
+            'lineargradient' => [],
+            'rect' => [
+                'x' => true, 'y' => true, 'rx' => true, 'ry' => true, 'width' => true, 'height' => true,
+                'fill' => true, 'clip-path' => true,
+            ],
+            'path' => ['d' => true, 'fill' => true, 'stroke' => true, 'stroke-width' => true],
+            'stop' => ['offset' => true, 'stop-color' => true, 'stop-opacity' => true],
+            'animate' => [
+                // any other attribute (href) would let the values hold a javascript: URL
+                'attributename' => ['required' => true, 'values' => ['offset']],
+                'values' => true, 'keytimes' => true, 'dur' => true, 'repeatcount' => true,
+            ],
+        ];
+
+        $allowed = wp_kses_allowed_html('post');
+
+        foreach ([$tags, self::getProp('allowedHtml', [])] as $list) {
+            foreach ($list as $tag => $attributes) {
+                $allowed[$tag] = array_merge(
+                    is_array($allowed[$tag] ?? null) ? $allowed[$tag] : [],
+                    $common,
+                    $attributes
+                );
+            }
+        }
+
+        return $allowed;
     }
 
     /**
@@ -133,86 +218,6 @@ trait Template
         return preg_replace_callback('/' . $pattern . '/s', 'do_shortcode_tag', $content);
     }
 
-    /**
-     * @param string $html
-     * @return array<mixed>
-     */
-    public static function parseAllowedHtml(string $html): array
-    {
-        try {
-            $dom = new \DOMDocument();
-            libxml_use_internal_errors(true);
-            $dom->loadHTML($html);
-            libxml_clear_errors();
-
-            $result = [
-                'style' => true,
-                'script' => [
-                    'src' => true,
-                ]
-            ];
-
-            foreach ($dom->getElementsByTagName('*') as $element) {
-                /** @var \DOMElement $element */
-                $tagName = $element->tagName;
-
-                if (isset($result[$tagName])) {
-                    continue;
-                }
-
-                $attributes = [];
-
-
-                foreach ($element->attributes as $attribute) {
-                    $attributeName = $attribute->nodeName;
-                    $attributes[$attributeName] = true;
-                }
-
-                if (!empty($attributes)) {
-                    $result[$tagName] = $attributes;
-                } else {
-                    $result[$tagName] = true;
-                }
-            }
-
-            if (isset($result['input'])) {
-                if (is_bool($result['input'])) {
-                    $result['input'] = [];
-                }
-                $result['input']['class'] = true;
-                $result['input']['placeholder'] = true;
-                $result['input']['size'] = true;
-                $result['input']['id'] = true;
-                $result['input']['spellcheck'] = true;
-                $result['input']['autocomplete'] = true;
-                $result['input']['required'] = true;
-            }
-
-            if (isset($result['form'])) {
-                if (is_bool($result['form'])) {
-                    $result['form'] = [];
-                }
-                $result['form']['action'] = true;
-                $result['form']['method'] = true;
-                $result['form']['enctype'] = true;
-                $result['form']['id'] = true;
-                $result['form']['class'] = true;
-            }
-
-            if (isset($result['option'])) {
-                if (is_bool($result['option'])) {
-                    $result['option'] = [];
-                }
-                $result['option']['selected'] = true;
-            }
-
-            return $result;
-        } catch (\Throwable $th) {
-            self::debug($th->getMessage(), 'ERROR');
-            return [];
-        }
-    }
-
         /**
      * @param string $imageName
      * @return string
@@ -253,12 +258,14 @@ trait Template
             return;
         }
 
+        // the template's own dismiss script; the notice text inside it went
+        // through ksesEcho() without script already
         self::ksesEcho(self::getTemplate('notice', [
             'id' => $id,
             'type' => $type,
             'notice' => $notice,
             'dismissible' => $dismissible
-        ]));
+        ]), $dismissible ? ['script' => []] : []);
     }
 
     /**

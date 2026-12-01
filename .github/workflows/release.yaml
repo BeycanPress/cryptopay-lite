@@ -1,0 +1,88 @@
+# Release of CryptoPay Lite to WordPress.org.
+# A full release (published as a release, or a prerelease promoted) tagged N.N.N: the tag's commit must be in master
+# and N.N.N equal to cryptopay-wc-lite.php's Version header; then the repository (less the .distignore patterns, the
+# action's rule) goes to WordPress.org as version N.N.N and the zip the action generates is attached to the release.
+# A prerelease does nothing. GitHub applies no branch filter to release events and runs this file as committed at the
+# tag, hence the checks. Replaces create-auto-release.yaml and publish-to-wordpres.org.yaml (a tag push made a release
+# and the deploy took whatever release was latest, with unpinned actions).
+name: Release
+
+on:
+  release:
+    types: [released]
+
+permissions: {}
+
+jobs:
+  wporg:
+    name: WordPress.org Plugin Deploy
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: wporg-release-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # gh release upload of the generated zip
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLUGIN_SLUG: cryptopay-wc-lite
+    steps:
+      - name: Check the tag
+        id: tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          [[ "$TAG" =~ ^([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "The release tag must be N.N.N." >&2; exit 1; }
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tagged commit and the Version header
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          tagged="$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}")" \
+            || { echo "The tag is not in the repository." >&2; exit 1; }
+          [ "$tagged" = "$GITHUB_SHA" ] || { echo "The tag no longer points at the released commit." >&2; exit 1; }
+          git rev-parse --verify --quiet refs/remotes/origin/master >/dev/null \
+            || { echo "The repository has no master branch." >&2; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/master \
+            || { echo "The tagged commit is not in master." >&2; exit 1; }
+          main="$PLUGIN_SLUG.php"
+          version="$(grep -m1 -E '^[[:space:]/*#@]*Version:' "$main" | sed -E 's/.*Version:[[:space:]]*//; s/[[:space:]]*$//')" \
+            || version=""
+          [ "$version" = "$VERSION" ] || { echo "The Version header of $main ($version) is not $VERSION." >&2; exit 1; }
+          stable="$(grep -m1 -i -E '^Stable Tag:' readme.txt | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//')" || stable=""
+          [ "$stable" = "$VERSION" ] || { echo "readme.txt's Stable Tag ($stable) is not $VERSION." >&2; exit 1; }
+
+      - name: Install Subversion (SVN)
+        run: sudo apt-get update && sudo apt-get install -y subversion
+
+      - name: WordPress Plugin Deploy
+        id: deploy
+        uses: 10up/action-wordpress-plugin-deploy@54bd289b8525fd23a5c365ec369185f2966529c2 # 2.3.0
+        with:
+          generate-zip: true
+        env:
+          SVN_PASSWORD: ${{ secrets.WORDPRESS_ORG_PASSWORD }}
+          SVN_USERNAME: ${{ secrets.WORDPRESS_ORG_USERNAME }}
+          SLUG: ${{ env.PLUGIN_SLUG }}
+          VERSION: ${{ steps.tag.outputs.version }}
+
+      - name: Attach the zip to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          ZIP_PATH: ${{ steps.deploy.outputs.zip-path }}
+        run: |
+          [ "$ZIP_PATH" = "$GITHUB_WORKSPACE/$PLUGIN_SLUG.zip" ] && [ -f "$ZIP_PATH" ] \
+            || { echo "No generated zip at $ZIP_PATH." >&2; exit 1; }
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" "$ZIP_PATH"

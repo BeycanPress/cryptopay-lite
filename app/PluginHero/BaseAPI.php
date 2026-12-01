@@ -103,10 +103,13 @@ abstract class BaseAPI
             return $result;
         }
 
-        $path = implode('/', Helpers::getRoutePaths($request->get_route()));
+        // As WordPress matches routes: case-insensitively ("/My-Plugin/..." skipped
+        // the middleware) and also with a newline at the end. A key covers whole
+        // segments from the start: "my-plugin" is not "my-plugin-lite".
+        $path = implode('/', Helpers::getRoutePaths(rtrim($request->get_route(), "\n"))) . '/';
 
         foreach ($this->middlewares as $endpoint => $caller) {
-            if (false !== strpos($path, $endpoint)) {
+            if (0 === stripos($path, trim($endpoint, '/') . '/')) {
                 if (is_array($caller)) {
                     $result = call_user_func_array($caller, [$result, $server, $request]);
                 } else {

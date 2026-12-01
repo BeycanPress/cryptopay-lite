@@ -69,6 +69,18 @@ class Payment
     }
 
     /**
+     * WordPress resets the current user inside a REST request without a nonce,
+     * so the REST API passes the user it captured before that.
+     * @param int $userId
+     * @return self
+     */
+    public function setUserId(int $userId): self
+    {
+        $this->data->setUserId($userId);
+        return $this;
+    }
+
+    /**
      * @param OrderType $order
      * @return self
      */
@@ -172,6 +184,21 @@ class Payment
 
             $html = Hook::callFilter('before_html', '', $this->config);
 
+            if ($loading) {
+                // Defines the <cp-svg-loader> of views/svg-loading.php. It is kept out
+                // of the HTML, which add-ons echo through ksesEcho() (no <script>).
+                wp_add_inline_script($mainJsKey, "if (!customElements.get('cp-svg-loader')) {
+    class CPSVGLoader extends HTMLElement {
+        constructor() {
+            super();
+            const shadowRoot = this.attachShadow({ mode: 'open' });
+            shadowRoot.appendChild(document.getElementById('cp-loading-svg').content.cloneNode(true));
+        }
+    }
+    customElements.define('cp-svg-loader', CPSVGLoader);
+}", 'before');
+            }
+
             $html .= Helpers::view('cryptopay', [
                 'loading' => $loading,
                 'addon' => $this->addon,
@@ -255,6 +282,9 @@ class Payment
             // init data
             $receiver = Helpers::getReceiver($this->data);
             $blockConfirmationCount = Helpers::getBlockConfirmationCount($network->getCode());
+
+            // create-transaction accepts only an amount quoted here, for this buyer
+            Helpers::issueQuote($this->data);
 
             // just for pretty
             $order = $this->data->getOrder();

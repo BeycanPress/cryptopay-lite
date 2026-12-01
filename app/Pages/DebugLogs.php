@@ -26,7 +26,7 @@ class DebugLogs extends Page
      */
     public function page(): void
     {
-        if ($_POST['delete'] ?? 0) {
+        if (($_POST['delete'] ?? 0) && check_admin_referer('cpl_delete_debug_logs')) {
             Helpers::deleteLogFile();
             wp_safe_redirect(admin_url('admin.php?page=cryptopay_lite_settings'));
             exit();

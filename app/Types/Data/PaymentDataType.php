@@ -12,6 +12,7 @@ use BeycanPress\CryptoPayLite\Types\Data\DynamicDataType;
 use BeycanPress\CryptoPayLite\Models\AbstractTransaction;
 use BeycanPress\CryptoPayLite\Types\Transaction\ParamsType;
 use BeycanPress\CryptoPayLite\Types\Enums\PaymentDataProcess as Process;
+use BeycanPress\CryptoPayLite\WooCommerce\Services\Payment as WcPayment;
 
 /**
  * Payment data type
@@ -262,7 +263,8 @@ class PaymentDataType extends AbstractType
             'network' => $this->network->forDebug(),
             'model' => $this->getModel()?->tableName,
             'process' => $this->getProcess()->getValue(),
-            'dynamicData' => $this->dynamicData?->toArray()
+            // the checkout form sent with the payment can hold the account password
+            'dynamicData' => $this->dynamicData ? WcPayment::withoutPasswords($this->dynamicData->toArray()) : null
         ]);
     }
 }

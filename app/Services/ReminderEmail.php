@@ -28,7 +28,10 @@ class ReminderEmail
     {
         try {
             $model = Helpers::getModelByAddon($paymentData->getAddon());
-            $transaction = $model->getTransactionByHash($paymentData->getHash());
+            $transaction = $model->getTransactionByHashAndOrderId(
+                (string) $paymentData->getHash(),
+                $paymentData->getOrder()->getId()
+            );
 
             if (!$transaction->getReminderEmail()) {
                 return;

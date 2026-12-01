@@ -445,9 +445,7 @@ class SetupWizard extends Page
     }
 
     /**
-     * The view helper derives its kses whitelist from the first occurrence of each
-     * tag, so a `checked` checkbox or a named submit button further down the page
-     * would quietly lose those attributes. Spell the whole form out instead.
+     * The form's tags and attributes, on top of what the view helper allows.
      * @return array<string,array<string,bool>>
      */
     private function allowedHtml(): array

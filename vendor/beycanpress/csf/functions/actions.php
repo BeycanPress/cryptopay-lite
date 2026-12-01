@@ -52,6 +52,28 @@ if ( ! function_exists( 'csf_get_icons' ) ) {
 
 /**
  *
+ * Backup actions (export, import, reset) may only touch the option of a
+ * registered CSF options page, and only for a user who may open that page.
+ * Their nonce is shared by every CSF instance and stays valid for a day, so it
+ * proves neither.
+ *
+ */
+if ( ! function_exists( 'csf_backup_allowed' ) ) {
+  function csf_backup_allowed( $unique ) {
+
+    $options = ( class_exists( 'CSF' ) && ! empty( CSF::$args['admin_options'][ $unique ] ) ) ? CSF::$args['admin_options'][ $unique ] : null;
+
+    if ( ! is_array( $options ) ) {
+      return false;
+    }
+
+    return current_user_can( ! empty( $options['menu_capability'] ) ? $options['menu_capability'] : 'manage_options' );
+
+  }
+}
+
+/**
+ *
  * Export
  *
  * @since 1.0.0
@@ -68,7 +90,7 @@ if ( ! function_exists( 'csf_export' ) ) {
       die( esc_html__( 'Error: Invalid nonce verification.', 'csf' ) );
     }
 
-    if ( empty( $unique ) ) {
+    if ( empty( $unique ) || ! csf_backup_allowed( $unique ) ) {
       die( esc_html__( 'Error: Invalid key.', 'csf' ) );
     }
 
@@ -106,7 +128,7 @@ if ( ! function_exists( 'csf_import_ajax' ) ) {
       wp_send_json_error( array( 'error' => esc_html__( 'Error: Invalid nonce verification.', 'csf' ) ) );
     }
 
-    if ( empty( $unique ) ) {
+    if ( empty( $unique ) || ! csf_backup_allowed( $unique ) ) {
       wp_send_json_error( array( 'error' => esc_html__( 'Error: Invalid key.', 'csf' ) ) );
     }
 
@@ -139,6 +161,10 @@ if ( ! function_exists( 'csf_reset_ajax' ) ) {
 
     if ( ! wp_verify_nonce( $nonce, 'csf_backup_nonce' ) ) {
       wp_send_json_error( array( 'error' => esc_html__( 'Error: Invalid nonce verification.', 'csf' ) ) );
+    }
+
+    if ( empty( $unique ) || ! csf_backup_allowed( $unique ) ) {
+      wp_send_json_error( array( 'error' => esc_html__( 'Error: Invalid key.', 'csf' ) ) );
     }
 
     // Success

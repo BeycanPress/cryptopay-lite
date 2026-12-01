@@ -38,12 +38,10 @@ abstract class AbstractTransaction extends AbstractModel
         $this->tableName = 'cpl_' . $tableName;
 
         parent::__construct([
+            // not unique: see allowSharedHashes()
             'hash' => [
                 'type' => 'string',
                 'length' => 250,
-                'index' => [
-                    'type' => 'unique'
-                ]
             ],
             'order' => [
                 'type' => 'json'
@@ -90,6 +88,44 @@ abstract class AbstractTransaction extends AbstractModel
         ]);
 
         $this->createTable();
+        $this->allowSharedHashes();
+    }
+
+    /**
+     * Several records may carry one hash: whoever sees a transaction can post
+     * it for his own order before the buyer does, and the buyer's record must
+     * still be made. Which record the transaction pays is decided when it is
+     * verified (Helpers::claimTransactionHash). Tables made before had a
+     * unique index on the hash; it becomes a plain one, once.
+     * @return void
+     */
+    private function allowSharedHashes(): void
+    {
+        if (get_option($this->tableName . '_shared_hash')) {
+            return;
+        }
+
+        $index = $this->getRow($this->prepare("SHOW INDEX FROM `{$this->tableName}` WHERE Key_name = %s", 'hash'));
+
+        if (!$index) {
+            $this->query("ALTER TABLE `{$this->tableName}` ADD INDEX `hash` (`hash`)");
+        } elseif ('0' === (string) $index->Non_unique) {
+            $this->query("ALTER TABLE `{$this->tableName}` DROP INDEX `hash`, ADD INDEX `hash` (`hash`)");
+        }
+
+        if (empty($this->db->last_error)) {
+            update_option($this->tableName . '_shared_hash', 1);
+        }
+    }
+
+    /**
+     * A table made again gets its hash index again.
+     * @return void
+     */
+    public function drop(): void
+    {
+        parent::drop();
+        delete_option($this->tableName . '_shared_hash');
     }
 
     /**
@@ -151,30 +187,57 @@ abstract class AbstractTransaction extends AbstractModel
         $data = Hook::callFilter('transaction_update_data', $data, $tx);
 
         $params = $tx->getParams()->merge($data->getParams());
-        $status = $data->getStatus() ? Status::VERIFIED : Status::FAILED;
+
+        // A null status means the blockchain has not given a final answer yet
+        // (transaction still pending, or the required block confirmation count
+        // is not reached). Only true/false are decisions; null must leave the
+        // current status alone so the verifier can try again later.
+        $status = match ($data->getStatus()) {
+            true => Status::VERIFIED,
+            false => Status::FAILED,
+            default => null,
+        };
 
         try {
-            $provider = Helpers::getProvider($tx);
-            $pTx = $provider->transaction($tx->getHash());
-            $tx->getAddresses()->setSender($pTx->getSigner());
+            // Records created before 2.4.1 store the network the browser sent,
+            // RPC URL included. Only the site's own network is ever contacted.
+            if ($network = Helpers::resolveNetwork($tx->getNetwork())) {
+                $resolvedTx = clone $tx;
+                $resolvedTx->setNetwork($network);
+                $pTx = Helpers::getProvider($resolvedTx)->transaction($tx->getHash());
+                $tx->getAddresses()->setSender($pTx->getSigner());
+            }
         } catch (\Throwable $th) {
             Helpers::debug('Update with data error', 'ERROR', $th);
         }
 
-        return (bool) $this->update([
+        $updateData = [
             'hash' => $data->getHash(),
             'params' => $params->toJson(),
             'userId' => $data->getUserId(),
-            'status' => $status->getValue(),
             'updatedAt' => current_time('mysql'),
             'order' => $data->getOrder()->toJson(),
             'orderId' => $data->getOrder()->getId(),
             'code' => $data->getNetwork()->getCode(),
             'network' => $data->getNetwork()->toJson(),
             'addresses' => $tx->getAddresses()->toJson(),
-        ], [
-            'hash' => $data->getHash()
+        ];
+
+        if (!is_null($status)) {
+            $updateData['status'] = $status->getValue();
+        }
+
+        // by id: other records may carry the same hash
+        $updated = (bool) $this->update($updateData, [
+            'id' => $tx->getId()
         ]);
+
+        // decided: the amount it was quoted is held for the cool-down only
+        if (!is_null($status)) {
+            Helpers::coolDownQuotedAmount($tx, $this->tableName . ':' . $tx->getId());
+        }
+
+        return $updated;
     }
 
     /**
@@ -226,31 +289,23 @@ abstract class AbstractTransaction extends AbstractModel
      */
     public function search(string $text, array $params = []): array
     {
-        $predicates = '';
-        $pleaceholders = ['%s'];
-        $parameters = ['%' . $this->db->esc_like($text) . '%'];
-        if (!empty($params)) {
-            $i = 1;
-            foreach ($params as $key => $value) {
-                $pleaceholder = '%' . $i . '$s';
-                $predicates .= " AND {$key} = '$pleaceholder'";
-                $pleaceholders[] = $pleaceholder;
-                $parameters[] = $value;
-                $i++;
+        // every value goes through prepare(), and only plain column names are used
+        $like = '%' . $this->db->esc_like($text) . '%';
+        $where = '(hash LIKE %s OR orderId LIKE %s OR userId LIKE %s OR network LIKE %s OR addresses LIKE %s)';
+        $values = array_fill(0, 5, $like);
+
+        foreach ($params as $key => $value) {
+            if (!is_string($key) || !preg_match('/^[A-Za-z_]+$/', $key)) {
+                continue;
             }
+
+            $where .= " AND {$key} = %s";
+            $values[] = (string) $value;
         }
 
-        $rawTransactions = $this->getResults(str_ireplace(
-            $pleaceholders,
-            $parameters,
-            "SELECT * FROM {$this->tableName} 
-            WHERE (hash LIKE '%s' 
-            OR orderId LIKE '%s'
-            OR userId LIKE '%s' 
-            OR network LIKE '%s'
-            OR addresses LIKE '%s')
-            " . $predicates . "
-            ORDER BY id DESC"
+        $rawTransactions = $this->getResults($this->prepare(
+            "SELECT * FROM {$this->tableName} WHERE {$where} ORDER BY id DESC",
+            ...$values
         ));
 
         $transactions = new TransactionsType();
@@ -260,18 +315,10 @@ abstract class AbstractTransaction extends AbstractModel
 
         return [
             'transactions' => $transactions,
-            'count' => (int) $this->getVar(str_ireplace(
-                $pleaceholders,
-                $parameters,
-                "SELECT COUNT(id) FROM {$this->tableName} 
-                WHERE (hash LIKE '%s' 
-                OR orderId LIKE '%s'
-                OR userId LIKE '%s' 
-                OR network LIKE '%s'
-                OR addresses LIKE '%s')
-                " . $predicates . "
-                ORDER BY id DESC"
-            )) ?? 0
+            'count' => (int) $this->getVar($this->prepare(
+                "SELECT COUNT(id) FROM {$this->tableName} WHERE {$where}",
+                ...$values
+            ))
         ];
     }
 
@@ -284,6 +331,19 @@ abstract class AbstractTransaction extends AbstractModel
         return $this->findOneBy([
             'hash' => $hash
         ]);
+    }
+
+    /**
+     * Several records may carry one hash, one per order: the record of the
+     * given order, or the newest one when there is none.
+     * @param string $hash
+     * @param int|null $orderId
+     * @return TransactionType|null
+     */
+    public function getTransactionByHashAndOrderId(string $hash, ?int $orderId): ?TransactionType
+    {
+        $transaction = $orderId ? $this->findOneBy(['hash' => $hash, 'orderId' => $orderId], ['id', 'DESC']) : null;
+        return $transaction ?? $this->findOneBy(['hash' => $hash], ['id', 'DESC']);
     }
 
     /**
