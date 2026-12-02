@@ -175,7 +175,96 @@ class Payment
             ));
         }
 
+        if (!$this->holdsCoupons($order)) {
+            throw new \Exception(esc_html__(
+                'A coupon of this order has reached its usage limit meanwhile. Please place the order again.',
+                'cryptopay'
+            ));
+        }
+
         return $order;
+    }
+
+    /**
+     * The checkout makes the order hold each of its coupons that has a usage limit (WooCommerce's coupon
+     * holds) until the order records the use when it is paid. But WooCommerce releases the holds when the
+     * order fails, and a hold expires (woocommerce_hold_stock_minutes), while the order keeps its coupons
+     * and its discounted total: another order could take a coupon's last use meanwhile. So an order of the
+     * checkout whose use is not recorded is quoted and paid only while it holds each such coupon,
+     * unexpired, or holds it again now with WooCommerce's own atomic hold, which counts every other
+     * order's uses and holds.
+     * @param \WC_Order $order
+     * @return bool false when a coupon's last use is taken
+     */
+    private function holdsCoupons(\WC_Order $order): bool
+    {
+        $orderStore = $order->get_data_store();
+
+        if (
+            'checkout' !== $order->get_created_via() || !$order->get_coupon_codes() ||
+            $orderStore->get_recorded_coupon_usage_counts($order)
+        ) {
+            return true;
+        }
+
+        $held = $orderStore->get_coupon_held_keys($order);
+        $held = is_array($held) ? $held : [];
+        $heldForUsers = $orderStore->get_coupon_held_keys_for_users($order);
+        $heldForUsers = is_array($heldForUsers) ? $heldForUsers : [];
+        // the customer WooCommerce records the use for: the account, or the billing e-mail address
+        $email = strtolower(sanitize_email($order->get_billing_email()));
+        $alias = $order->get_customer_id() ? (string) $order->get_customer_id() : $email;
+        $taken = false;
+
+        try {
+            foreach ($order->get_coupon_codes() as $code) {
+                $coupon = new \WC_Coupon($code);
+                $id = $coupon->get_id();
+                $store = $coupon->get_data_store();
+
+                if (!$id || !$store) {
+                    continue;
+                }
+
+                // null: WooCommerce holds nothing for it (no limit, or a hold time of 0)
+                if (0 < $coupon->get_usage_limit() && !CouponDataStore::countHolds($id, $held[$id] ?? null)) {
+                    $key = $store->check_and_hold_coupon($coupon);
+                    if (null !== $key && !is_string($key)) {
+                        return false;
+                    }
+                    if (is_string($key)) {
+                        $held[$id] = $key;
+                        $taken = true;
+                    }
+                }
+
+                if (
+                    0 < $coupon->get_usage_limit_per_user() &&
+                    !CouponDataStore::countHolds($id, $heldForUsers[$id] ?? null, [$alias])
+                ) {
+                    $aliases = array_values(array_filter([(string) $order->get_customer_id(), $email]));
+                    if ($store->has_callable('add_recorded_user_ids_to_aliases')) {
+                        $aliases = $store->add_recorded_user_ids_to_aliases($coupon, $aliases);
+                    }
+                    $key = $store->check_and_hold_coupon_for_user($coupon, $aliases, $alias);
+                    if (null !== $key && !is_string($key)) {
+                        return false;
+                    }
+                    if (is_string($key)) {
+                        $heldForUsers[$id] = $key;
+                        $taken = true;
+                    }
+                }
+            }
+        } finally {
+            // the holds taken here are the order's, also when a later coupon is refused
+            if ($taken) {
+                $orderStore->set_coupon_held_keys($order, $held, $heldForUsers);
+                $order->save_meta_data();
+            }
+        }
+
+        return true;
     }
 
     /**

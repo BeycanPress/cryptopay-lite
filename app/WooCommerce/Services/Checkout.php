@@ -73,6 +73,20 @@ class Checkout extends \WC_Checkout
         }
 
         try {
+            // create_order() would give back, and change, an order whose payment is waiting for the blockchain;
+            // were it to fail then, WooCommerce would release that order's coupon holds while the payment still
+            // completes it. Such an order gets no new quote either (Payment::getPayableOrder()).
+            $awaitingOrder = $awaiting ? wc_get_order($awaiting) : null;
+            if (
+                $awaitingOrder instanceof \WC_Order && $this->resumes($awaitingOrder) &&
+                WcPayment::hasPayment($awaitingOrder)
+            ) {
+                throw new \Exception(esc_html__(
+                    'A payment for this order is already being verified. Please wait until it is confirmed.',
+                    'cryptopay'
+                ));
+            }
+
             $orderId = $this->createOrResumeOrder($data);
         } finally {
             if ($awaiting) {
