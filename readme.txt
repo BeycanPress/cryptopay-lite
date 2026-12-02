@@ -191,6 +191,8 @@ Yes, our plugin comes with WooCommerce crypto payment gateway support by default
 * Fixed: A log entry while the plugins load no longer ends in a fatal error, and uninstalling with data deletion also removes the debug log
 * Fixed: Old records no longer send requests to their stored RPC URL
 * Removed: Vendor test, example, benchmark and docker folders from the shipped plugin
+* Fixed: A request body that is a JSON string or number no longer ends in a server error
+* Fixed: A checkout error after the checkout created the buyer's account now asks the page to reload instead of a server error
 * Note: Payments started before 2.4.1 and still waiting are not completed automatically. Check them in the transaction list
 
 = 2.4.0 =

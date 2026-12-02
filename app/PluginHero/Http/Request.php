@@ -248,13 +248,13 @@ final class Request
     }
 
     /**
-     * Checks if a string data is json data.
+     * Checks if a string data is json data: a JSON object or array, the only JSON that holds parameters
+     * (a JSON string or number is not, so a body like "&a=b&" is read as the query string it also is).
      * @return bool
      */
     private function isJson(): bool
     {
-        json_decode($this->getContent());
-        return (0 === json_last_error() ? true : false);
+        return is_array(json_decode($this->getContent(), true));
     }
 
     /**
