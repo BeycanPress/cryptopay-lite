@@ -17,11 +17,15 @@ use BeycanPress\CryptoPayLite\Types\Network\NetworkType;
 use BeycanPress\CryptoPayLite\Types\Network\CurrencyType;
 use BeycanPress\CryptoPayLite\Types\Data\PaymentDataType;
 use BeycanPress\CryptoPayLite\Types\Transaction\ParamsType;
-// Exceptions
-use BeycanPress\CryptoPayLite\Exceptions\InitializeException;
 
 class Payment
 {
+    /**
+     * Order meta: the buyer cookie's hash of the browser that made the order at
+     * the checkout, see isCheckoutBuyer().
+     */
+    private const CHECKOUT_BUYER = '_cpl_checkout_buyer';
+
     /**
      * @var Checkout
      */
@@ -40,6 +44,7 @@ class Payment
         // WooCommerce hooks
         add_action('woocommerce_after_add_to_cart_form', [$this, 'instant'], 30);
         add_action('woocommerce_checkout_order_processed', [$this, 'orderProcessed'], 105, 3);
+        add_action('woocommerce_checkout_process', [$this, 'releaseCouponHolds']);
         add_action('woocommerce_after_checkout_validation', [$this, 'checkoutValidation'], 10, 2);
 
         // CryptoPay Payment Hooks
@@ -129,7 +134,8 @@ class Payment
     /**
      * An existing order can be paid only if it is a CryptoPay order that still
      * waits for its payment and, when it has a customer, only by that customer;
-     * a guest order only with its order key, as WooCommerce itself asks.
+     * a guest order only with its order key, as WooCommerce itself asks. The
+     * browser that made the order at the checkout pays it too (isCheckoutBuyer()).
      * @param PaymentDataType $data
      * @return \WC_Order
      */
@@ -142,16 +148,39 @@ class Payment
             Gateway::ID !== $order->get_payment_method() ||
             !$order->has_status(['pending', 'failed', 'on-hold']) ||
             $order->get_total() <= 0 ||
-            ($order->get_customer_id() && $order->get_customer_id() !== $data->getUserId()) ||
-            (!$order->get_customer_id() && !hash_equals(
-                $order->get_order_key(),
-                (string) $data->getParams()->get('orderKey')
+            (!$this->isCheckoutBuyer($order) && (
+                ($order->get_customer_id() && $order->get_customer_id() !== $data->getUserId()) ||
+                (!$order->get_customer_id() && !hash_equals(
+                    $order->get_order_key(),
+                    (string) $data->getParams()->get('orderKey')
+                ))
             ))
         ) {
             throw new \Exception(esc_html__('This order cannot be paid.', 'cryptopay'));
         }
 
         return $order;
+    }
+
+    /**
+     * A checkout paid on the checkout page has its order, and the account made
+     * at checkout, from cp_init on (see checkoutValidation()). The payment routes
+     * act as that account only with a REST nonce, which the page, made before the
+     * account, does not have, and the browser has no order key. So cp_init binds
+     * the order to the browser it quoted: the hash of its buyer cookie (HttpOnly,
+     * SameSite=Lax, so no other site's POST carries it). It counts in a real POST
+     * only: a link from another site is a GET that carries the cookie, and
+     * WordPress serves a GET with ?_method=POST as a POST route.
+     * @param \WC_Order $order
+     * @return bool
+     */
+    private function isCheckoutBuyer(\WC_Order $order): bool
+    {
+        $buyer = Helpers::getBuyerHash();
+        $bound = $order->get_meta(self::CHECKOUT_BUYER);
+
+        return 'POST' === ($_SERVER['REQUEST_METHOD'] ?? '') && !is_null($buyer) &&
+            is_string($bound) && '' !== $bound && hash_equals($bound, $buyer);
     }
 
     /**
@@ -225,6 +254,37 @@ class Payment
     }
 
     /**
+     * A cp_init gives the checkout's own pending order back (see Checkout::createPendingOrder()), but
+     * WooCommerce counts the coupons that order holds as used: validating the cart again would remove
+     * a coupon whose last use the buyer's own order holds, and quote a second order without it. The
+     * order's holds are released before WooCommerce validates the cart; create_order() holds the
+     * coupons again for the order it gives back or creates.
+     * @return void
+     */
+    public function releaseCouponHolds(): void
+    {
+        if (
+            !wp_doing_ajax() || 'true' !== ($_POST['cp_init'] ?? 'false') ||
+            Gateway::ID !== ($_POST['payment_method'] ?? '') ||
+            'checkout' !== Helpers::getSetting('paymentReceivingArea')
+        ) {
+            return;
+        }
+
+        $orderId = absint(WC()->session->get('cp_order_id'));
+        $order = wc_get_order($orderId);
+
+        if (
+            $order instanceof \WC_Order &&
+            absint(WC()->session->get('order_awaiting_payment')) === $orderId &&
+            Gateway::ID === $order->get_payment_method() &&
+            $order->has_status(['pending', 'failed'])
+        ) {
+            $order->get_data_store()->release_held_coupons($order);
+        }
+    }
+
+    /**
      * @param array<mixed> $data
      * @param object $errors
      * @return void
@@ -273,8 +333,9 @@ class Payment
             }
 
 
-            // if has error
-            if (!empty($errors->errors)) {
+            // WooCommerce's own checks (cart items, stock, coupons) and other plugins can refuse the
+            // checkout with an error notice only: as in WooCommerce, no order is created then
+            if (!empty($errors->errors) || wc_notice_count('error') > 0) {
                 foreach ($errors->errors as $code => $codeMessages) {
                     $data = $errors->get_error_data($code);
                     foreach ($codeMessages as $message) {
@@ -315,20 +376,39 @@ class Payment
                     Response::error(esc_html__('This network or currency is not available!', 'cryptopay'));
                 }
 
-                $order = OrderType::fromArray([
-                    'amount' => (float) \WC()->cart->total,
-                    'currency' => get_woocommerce_currency()
-                ])->setPaymentCurrency($currency);
-
                 try {
+                    // The order (and the account made at checkout) exists before the buyer pays,
+                    // pending payment, and the quote is made for it: its id, total and currency.
+                    // The payment routes (?rest_route=) have no WooCommerce session or cart since
+                    // WooCommerce 11.1, so they could not make it after the payment. Asked again
+                    // with the same cart, WooCommerce gives the same order back.
+                    $wcOrder = $this->checkout->createPendingOrder($data);
+
+                    $order = OrderType::fromArray([
+                        'id' => $wcOrder->get_id(),
+                        'amount' => (float) $wcOrder->get_total(),
+                        'currency' => $wcOrder->get_currency()
+                    ])->setPaymentCurrency($currency);
+
+                    // paid as this order, never as an instant purchase; a guest order's key is set here
+                    $params = ParamsType::fromObject(is_object($params) ? $params : null);
+                    unset($params->all()->instant);
+                    $params->set('orderKey', $wcOrder->get_order_key());
+
                     $init = (new CryptoPay('woocommerce'))->setOrder($order)
-                        ->setParams(ParamsType::fromObject($params))
+                        ->setParams($params)
                         ->init($network);
 
+                    // the browser just quoted pays this order (see isCheckoutBuyer())
+                    $wcOrder->update_meta_data(self::CHECKOUT_BUYER, (string) Helpers::getBuyerHash());
+                    $wcOrder->save();
+
+                    // The init keeps the order id: the payment app sends it with the price
+                    // refresh and create-transaction, which pay this order.
                     Response::success(esc_html__('Success', 'cryptopay'), [
                         'init' => $init->prepareForJsSide()
                     ]);
-                } catch (InitializeException $e) {
+                } catch (\Exception $e) {
                     Response::error($e->getMessage());
                 }
             }
@@ -431,7 +511,16 @@ class Payment
                 $_POST = (array) $data->getDynamicData()->get('wcForm');
 
                 if (!$data->getOrder()->getId()) {
-                    $postedData = WC()->session->get('cp_posted_data');
+                    // Without the order cp_init made (the payment app sends its id), the order is
+                    // made from the checkout data in the buyer's WooCommerce session, which a REST
+                    // request has not had since WooCommerce 11.1.
+                    $postedData = WC()->session?->get('cp_posted_data');
+                    if (!is_array($postedData)) {
+                        throw new \Exception(esc_html__(
+                            'Your checkout details were not found. Please reload the page and try again.',
+                            'cryptopay'
+                        ));
+                    }
                     $postedData['account_password'] = $_POST['account_password'] ?? '';
                     $order = $this->checkout->createOrder($data->getUserId(), $postedData);
                     WC()->session->set('cp_posted_data', null);

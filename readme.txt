@@ -4,8 +4,8 @@ Tags: WooCommerce, Cryptocurrency, Payment, Gateway, Bitcoin
 Requires at least: 5.0
 Tested up to: 7.0
 Requires PHP: 8.1
-Stable Tag: 2.4.1
-Version: 2.4.1
+Stable Tag: 2.4.2
+Version: 2.4.2
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -165,6 +165,10 @@ See: **<a href="https://beycanpress.gitbook.io/cryptopay-docs/installation" targ
 Yes, our plugin comes with WooCommerce crypto payment gateway support by default. In this way, you can easily accept crypto payments in WooCommerce.
 
 == Changelog ==
+
+= 2.4.2 =
+* Fixed: On WooCommerce 11.1 and later, a payment taken on the checkout page ended in a server error after the wallet had paid, and no order or payment record was made
+* Changed: A payment taken on the checkout page now creates the order (and the account made at checkout) pending payment before the buyer pays, and records the payment for that order
 
 = 2.4.1 =
 * Security: Payments are verified only against the networks, tokens and amounts the site itself provides, never against values sent by the browser

@@ -50,6 +50,54 @@ class Checkout extends \WC_Checkout
     }
 
     /**
+     * The order of a checkout paid on the checkout page, created pending payment
+     * (with the account made at checkout) before the buyer is shown the amount.
+     * WooCommerce gives the buyer's pending order (order_awaiting_payment) back
+     * while the cart is the same, so asking again creates no second order. The
+     * cart stays until WooCommerce empties it once the order is paid.
+     * @param array<mixed> $data the posted checkout data
+     * @return \WC_Order
+     */
+    public function createPendingOrder(array $data): \WC_Order
+    {
+        $awaiting = absint(WC()->session->get('order_awaiting_payment'));
+
+        $this->process_customer($data);
+        $orderId = $this->create_order($data);
+
+        if (is_wp_error($orderId)) {
+            throw new \Exception($orderId->get_error_message());
+        }
+
+        $order = wc_get_order($orderId);
+
+        if (!$order instanceof \WC_Order) {
+            throw new \Exception(__('Unable to create order.', 'woocommerce'));
+        }
+
+        if ($order->get_id() !== $awaiting) {
+            do_action('woocommerce_checkout_order_processed', $order->get_id(), $data, $order);
+            $order->add_order_note(
+                esc_html__(
+                    'Customer has chosen CryptoPay payment method, payment is pending.',
+                    'cryptopay'
+                )
+            );
+        }
+
+        // a failed order WooCommerce gave back waits for its payment again
+        if (!$order->has_status('pending')) {
+            $order->update_status('pending');
+        }
+
+        WC()->session->set('cp_order_id', $order->get_id());
+        WC()->session->set('order_awaiting_payment', $order->get_id());
+
+        return $order;
+    }
+
+    /**
+     * Only when the payment request names no order (see Payment::beforePaymentStarted()).
      * @param int $userId
      * @param array<mixed> $data
      * @return \WC_Order
