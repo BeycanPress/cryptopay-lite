@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace BeycanPress\CryptoPayLite\WooCommerce\Services;
 
 // Classes
+use BeycanPress\CryptoPayLite\Helpers;
 use BeycanPress\CryptoPayLite\Payment;
+use BeycanPress\CryptoPayLite\WooCommerce\Gateway\CryptoPay as Gateway;
+use BeycanPress\CryptoPayLite\WooCommerce\Services\Payment as WcPayment;
 // Types
 use BeycanPress\CryptoPayLite\Types\Order\OrderType;
 use BeycanPress\CryptoPayLite\Types\Transaction\ParamsType;
@@ -63,10 +66,18 @@ class Checkout extends \WC_Checkout
         $awaiting = absint(WC()->session->get('order_awaiting_payment'));
 
         $this->process_customer($data);
-        $orderId = $this->create_order($data);
 
-        if (is_wp_error($orderId)) {
-            throw new \Exception($orderId->get_error_message());
+        // one request at a time for the order this cart may give back (see RestAPI::createTransaction())
+        if ($awaiting && !Helpers::lockOrder('woocommerce', $awaiting)) {
+            throw new \Exception(esc_html__('Too many payment requests, please try again later.', 'cryptopay'));
+        }
+
+        try {
+            $orderId = $this->createOrResumeOrder($data);
+        } finally {
+            if ($awaiting) {
+                Helpers::unlockOrder('woocommerce', $awaiting);
+            }
         }
 
         $order = wc_get_order($orderId);
@@ -97,6 +108,68 @@ class Checkout extends \WC_Checkout
     }
 
     /**
+     * create_order(), which gives the buyer's own order back while the cart is the same. That order
+     * already holds the cart's coupons, and create_order() would hold each once more (a coupon of
+     * one use: refused, the order's own hold counted); the order keeps the holds it has instead,
+     * none is released. If create_order() fails after it gave the order back, WooCommerce has
+     * released the order's coupon holds (and, in some versions, removed its items), but the order
+     * keeps its coupons and its discounted total: it is cancelled, unless a payment of it is
+     * already recorded.
+     * @param array<mixed> $data the posted checkout data
+     * @return int the order's id
+     */
+    private function createOrResumeOrder(array $data): int
+    {
+        $resumed = 0;
+        $keepHolds = false;
+
+        $onResume = function (mixed $orderId) use (&$resumed, &$keepHolds, $data): void {
+            $resumed = absint($orderId);
+            $order = wc_get_order($resumed);
+            $keepHolds = $order instanceof \WC_Order && Gateway::ID === $order->get_payment_method() &&
+                $this->holdsCartCoupons($order, (string) ($data['billing_email'] ?? ''));
+        };
+        // create_order() holds the coupons right after it gives the order back: with a hold time of
+        // 0 WooCommerce holds nothing; the order is saved after woocommerce_checkout_create_order
+        $holdMinutes = function (mixed $minutes) use (&$keepHolds): mixed {
+            return $keepHolds ? 0 : $minutes;
+        };
+        $holdsKept = function () use (&$keepHolds): void {
+            $keepHolds = false;
+        };
+
+        add_action('woocommerce_resume_order', $onResume);
+        add_filter('woocommerce_coupon_hold_minutes', $holdMinutes, PHP_INT_MAX);
+        add_action('woocommerce_checkout_create_order', $holdsKept, PHP_INT_MIN);
+
+        try {
+            $orderId = $this->create_order($data);
+        } finally {
+            remove_action('woocommerce_resume_order', $onResume);
+            remove_filter('woocommerce_coupon_hold_minutes', $holdMinutes, PHP_INT_MAX);
+            remove_action('woocommerce_checkout_create_order', $holdsKept, PHP_INT_MIN);
+        }
+
+        if (is_wp_error($orderId)) {
+            $order = $resumed ? wc_get_order($resumed) : null;
+
+            if (
+                $order instanceof \WC_Order && Gateway::ID === $order->get_payment_method() &&
+                $order->has_status(['pending', 'failed']) && !WcPayment::hasPayment($order)
+            ) {
+                $order->update_status('cancelled', esc_html__(
+                    'The checkout could not give this order back to the customer, so it is cancelled.',
+                    'cryptopay'
+                ));
+            }
+
+            throw new \Exception($orderId->get_error_message());
+        }
+
+        return absint($orderId);
+    }
+
+    /**
      * WooCommerce's own condition for create_order() to give this order back
      * instead of making a new one (WC_Checkout::create_order()): the session's
      * order awaiting payment, made from the same cart (its items and total),
@@ -112,20 +185,32 @@ class Checkout extends \WC_Checkout
     }
 
     /**
-     * The order holds the cart's coupons again, as create_order() holds them,
-     * after Payment::releaseCouponHolds() released them for the cart's checks.
+     * The order holds every coupon of the cart that has a usage limit, unexpired, as create_order()
+     * would hold it now: per customer, for the same user ID or e-mail address.
      * @param \WC_Order $order
-     * @return void
-     * @throws \Exception when a coupon's usage limit is reached meanwhile
+     * @param string $billingEmail the posted billing e-mail address
+     * @return bool
      */
-    public function holdCoupons(\WC_Order $order): void
+    private function holdsCartCoupons(\WC_Order $order, string $billingEmail): bool
     {
-        try {
-            $order->hold_applied_coupons($order->get_billing_email());
-        } finally {
-            // the coupons it could hold before an error too, as WooCommerce keeps them
-            $order->save_meta_data();
+        $store = $order->get_data_store();
+        $alias = get_current_user_id() ? (string) get_current_user_id() : sanitize_email($billingEmail);
+
+        foreach (WC()->cart->get_applied_coupons() as $code) {
+            $coupon = new \WC_Coupon($code);
+            $id = $coupon->get_id();
+
+            if (
+                (0 < $coupon->get_usage_limit() &&
+                    !CouponDataStore::countHolds($id, $store->get_coupon_held_keys($order, $id))) ||
+                (0 < $coupon->get_usage_limit_per_user() &&
+                    !CouponDataStore::countHolds($id, $store->get_coupon_held_keys_for_users($order, $id), [$alias]))
+            ) {
+                return false;
+            }
         }
+
+        return true;
     }
 
     /**

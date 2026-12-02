@@ -711,6 +711,59 @@ class Helpers extends PhHelpers
     }
 
     /**
+     * One request at a time for an order's payment: create-transaction checks that the order has
+     * no payment yet and then adds its record, and two requests at once would both pass the check.
+     * A MySQL advisory lock: it needs no table, and the database drops it when the request ends.
+     * @param string $addon
+     * @param int $orderId
+     * @param int $timeout seconds to wait for another request of the order
+     * @return bool false when another request kept the order longer than that; true when the
+     * order is locked, or when the database has no advisory locks
+     */
+    public static function lockOrder(string $addon, int $orderId, int $timeout = 10): bool
+    {
+        global $wpdb;
+
+        $result = $wpdb->get_var($wpdb->prepare(
+            'SELECT GET_LOCK(%s, %d)',
+            self::getOrderLockName($addon, $orderId),
+            $timeout
+        ));
+
+        if ('1' === (string) $result) {
+            add_action('shutdown', fn () => self::unlockOrder($addon, $orderId));
+        }
+
+        // 1 = locked, 0 = another request kept it, null = no advisory locks
+        return '0' !== (string) $result;
+    }
+
+    /**
+     * @param string $addon
+     * @param int $orderId
+     * @return void
+     */
+    public static function unlockOrder(string $addon, int $orderId): void
+    {
+        global $wpdb;
+
+        $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', self::getOrderLockName($addon, $orderId)));
+    }
+
+    /**
+     * Advisory locks are per database server: the name holds this site's database and table prefix.
+     * @param string $addon
+     * @param int $orderId
+     * @return string
+     */
+    private static function getOrderLockName(string $addon, int $orderId): string
+    {
+        global $wpdb;
+
+        return 'cpl_order_' . md5(DB_NAME . '|' . $wpdb->prefix . '|' . $addon . '|' . $orderId);
+    }
+
+    /**
      * Whether the transaction has already paid a record, in any addon's table.
      * @param string $hash
      * @return bool

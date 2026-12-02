@@ -274,6 +274,14 @@ class RestAPI extends BaseAPI
                 Response::error($this->getErrorMessage('TAE101'), 'TAE101', ['redirect' => 'reload']);
             }
 
+            // One request at a time for the order: the integration checks that it has no payment
+            // yet (before_payment_started), and the record is added below; without the lock, two
+            // requests at once would both pass the check.
+            $lockedOrderId = (int) $this->paymentData->getOrder()->getId();
+            if ($lockedOrderId && !Helpers::lockOrder($this->addon, $lockedOrderId)) {
+                Response::error($this->getErrorMessage('TMR100'), 'TMR100');
+            }
+
             Helpers::debug('Create transaction filters before', 'INFO', $this->paymentData->forDebug());
 
             // data customizer
@@ -343,6 +351,10 @@ class RestAPI extends BaseAPI
                     $this->paymentData->getModel()->tableName . ':' . $recordId,
                     is_string($quote['held'] ?? null) ? $quote['held'] : null
                 );
+            }
+
+            if ($lockedOrderId) {
+                Helpers::unlockOrder($this->addon, $lockedOrderId);
             }
 
             // let the integration mark its order as failed
