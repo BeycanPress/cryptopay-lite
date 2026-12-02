@@ -186,13 +186,14 @@ class Payment
     }
 
     /**
-     * The checkout makes the order hold each of its coupons that has a usage limit (WooCommerce's coupon
-     * holds) until the order records the use when it is paid. But WooCommerce releases the holds when the
-     * order fails, and a hold expires (woocommerce_hold_stock_minutes), while the order keeps its coupons
-     * and its discounted total: another order could take a coupon's last use meanwhile. So an order of the
-     * checkout whose use is not recorded is quoted and paid only while it holds each such coupon,
-     * unexpired, or holds it again now with WooCommerce's own atomic hold, which counts every other
-     * order's uses and holds.
+     * The checkout (the classic one, or the checkout block's Store API) makes the order hold each of its
+     * coupons that has a usage limit (WooCommerce's coupon holds) until the order records the use: when
+     * it is paid, or, for the checkout block's order, when it becomes pending. But WooCommerce releases
+     * the holds, and gives a recorded use back, when the order fails, and a hold expires
+     * (woocommerce_hold_stock_minutes), while the order keeps its coupons and its discounted total:
+     * another order could take a coupon's last use meanwhile. So an order of either checkout whose use
+     * is not recorded is quoted and paid only while it holds each such coupon, unexpired, or holds it
+     * again now with WooCommerce's own atomic hold, which counts every other order's uses and holds.
      * @param \WC_Order $order
      * @return bool false when a coupon's last use is taken
      */
@@ -201,7 +202,7 @@ class Payment
         $orderStore = $order->get_data_store();
 
         if (
-            'checkout' !== $order->get_created_via() || !$order->get_coupon_codes() ||
+            !in_array($order->get_created_via(), ['checkout', 'store-api'], true) || !$order->get_coupon_codes() ||
             $orderStore->get_recorded_coupon_usage_counts($order)
         ) {
             return true;
