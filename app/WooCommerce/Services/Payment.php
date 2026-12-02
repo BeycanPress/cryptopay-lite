@@ -275,9 +275,9 @@ class Payment
 
             // if has error
             if (!empty($errors->errors)) {
-                foreach ($errors->errors as $code => $messages) {
+                foreach ($errors->errors as $code => $codeMessages) {
                     $data = $errors->get_error_data($code);
-                    foreach ($messages as $message) {
+                    foreach ($codeMessages as $message) {
                         wc_add_notice($message, 'error', $data);
                     }
                 }
