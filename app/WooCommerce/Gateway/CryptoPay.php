@@ -126,8 +126,9 @@ class CryptoPay extends \WC_Payment_Gateway
         /** @disregard */
         $this->order_button_text = $this->get_option('order_button_text');
 
-        // If js not loaded yet, and user click on pay button, we need to show error if in checkout mode
-        add_action('woocommerce_after_checkout_validation', [$this, 'checkPaymentReceivingArea'], 10, 2);
+        // If js not loaded yet, and user click on pay button, we need to show error if in checkout mode.
+        // After Payment::checkoutValidation(), which answers a checkout-page payment itself.
+        add_action('woocommerce_after_checkout_validation', [$this, 'checkPaymentReceivingArea'], PHP_INT_MAX, 2);
         // This action hook saves the settings
         add_action('woocommerce_update_options_payment_gateways_' . $this->id, [$this, 'process_admin_options']);
     }

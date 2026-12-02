@@ -97,6 +97,38 @@ class Checkout extends \WC_Checkout
     }
 
     /**
+     * WooCommerce's own condition for create_order() to give this order back
+     * instead of making a new one (WC_Checkout::create_order()): the session's
+     * order awaiting payment, made from the same cart (its items and total),
+     * pending payment or failed.
+     * @param \WC_Order $order
+     * @return bool
+     */
+    public function resumes(\WC_Order $order): bool
+    {
+        return absint(WC()->session->get('order_awaiting_payment')) === $order->get_id() &&
+            $order->has_cart_hash(WC()->cart->get_cart_hash()) &&
+            $order->has_status(['pending', 'failed']);
+    }
+
+    /**
+     * The order holds the cart's coupons again, as create_order() holds them,
+     * after Payment::releaseCouponHolds() released them for the cart's checks.
+     * @param \WC_Order $order
+     * @return void
+     * @throws \Exception when a coupon's usage limit is reached meanwhile
+     */
+    public function holdCoupons(\WC_Order $order): void
+    {
+        try {
+            $order->hold_applied_coupons($order->get_billing_email());
+        } finally {
+            // the coupons it could hold before an error too, as WooCommerce keeps them
+            $order->save_meta_data();
+        }
+    }
+
+    /**
      * Only when the payment request names no order (see Payment::beforePaymentStarted()).
      * @param int $userId
      * @param array<mixed> $data

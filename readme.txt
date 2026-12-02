@@ -169,6 +169,10 @@ Yes, our plugin comes with WooCommerce crypto payment gateway support by default
 = 2.4.2 =
 * Fixed: On WooCommerce 11.1 and later, a payment taken on the checkout page ended in a server error after the wallet had paid, and no order or payment record was made
 * Changed: A payment taken on the checkout page now creates the order (and the account made at checkout) pending payment before the buyer pays, and records the payment for that order
+* Security: A coupon with a usage limit could be used by a second order of the same buyer on the checkout page (after the cart or its total changed, or after an error). The checkout's order keeps its coupon unless WooCommerce gives that same order back
+* Security: An order whose payment is waiting for blockchain confirmation, or was verified, is not quoted or paid again
+* Security: An error from creating the order on the checkout page is shown as a WooCommerce notice, without scripts
+* Fixed: Checkout checks of other plugins and themes that run after CryptoPay Lite's were skipped on the checkout page
 
 = 2.4.1 =
 * Security: Payments are verified only against the networks, tokens and amounts the site itself provides, never against values sent by the browser

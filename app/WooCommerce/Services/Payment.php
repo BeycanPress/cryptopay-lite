@@ -7,6 +7,7 @@ namespace BeycanPress\CryptoPayLite\WooCommerce\Services;
 // Classes
 use BeycanPress\CryptoPayLite\Helpers;
 use BeycanPress\CryptoPayLite\PluginHero\Hook;
+use BeycanPress\CryptoPayLite\Models\OrderTransaction;
 use BeycanPress\CryptoPayLite\Payment as CryptoPay;
 use BeycanPress\CryptoPayLite\PluginHero\Http\Request;
 use BeycanPress\CryptoPayLite\PluginHero\Http\Response;
@@ -17,6 +18,7 @@ use BeycanPress\CryptoPayLite\Types\Network\NetworkType;
 use BeycanPress\CryptoPayLite\Types\Network\CurrencyType;
 use BeycanPress\CryptoPayLite\Types\Data\PaymentDataType;
 use BeycanPress\CryptoPayLite\Types\Transaction\ParamsType;
+use BeycanPress\CryptoPayLite\Types\Enums\TransactionStatus as Status;
 
 class Payment
 {
@@ -32,6 +34,12 @@ class Payment
     private Checkout $checkout;
 
     /**
+     * The order whose coupon holds releaseCouponHolds() released in this request.
+     * @var \WC_Order|null
+     */
+    private ?\WC_Order $releasedOrder = null;
+
+    /**
      * @return void
      */
     public function __construct()
@@ -45,7 +53,9 @@ class Payment
         add_action('woocommerce_after_add_to_cart_form', [$this, 'instant'], 30);
         add_action('woocommerce_checkout_order_processed', [$this, 'orderProcessed'], 105, 3);
         add_action('woocommerce_checkout_process', [$this, 'releaseCouponHolds']);
-        add_action('woocommerce_after_checkout_validation', [$this, 'checkoutValidation'], 10, 2);
+        // late: it ends the request, so every other validator has added its errors before; only
+        // the gateway's own guard comes after it (see Gateway::checkPaymentReceivingArea())
+        add_action('woocommerce_after_checkout_validation', [$this, 'checkoutValidation'], PHP_INT_MAX - 1, 2);
 
         // CryptoPay Payment Hooks
         Hook::addFilter('payment_redirect_urls_woocommerce', [$this, 'paymentRedirectUrls']);
@@ -159,7 +169,36 @@ class Payment
             throw new \Exception(esc_html__('This order cannot be paid.', 'cryptopay'));
         }
 
+        if ($this->hasPayment($order, (string) $data->getHash())) {
+            throw new \Exception(esc_html__(
+                'A payment for this order is already being verified. Please wait until it is confirmed.',
+                'cryptopay'
+            ));
+        }
+
         return $order;
+    }
+
+    /**
+     * A payment of the order that is waiting for the blockchain (processing, or
+     * pending with a reminder e-mail) or was verified: the order is not quoted
+     * or paid again meanwhile. create-transaction cannot empty the cart (Lite's
+     * routes have no WooCommerce session since WooCommerce 11.1), so a cp_init
+     * with the same cart gives this order back. The same transaction sent again
+     * is not counted: create-transaction answers it as a repeated request.
+     * @param \WC_Order $order
+     * @param string $hash the request's transaction hash, if any
+     * @return bool
+     */
+    private function hasPayment(\WC_Order $order, string $hash): bool
+    {
+        $statuses = [Status::PROCESSING->getValue(), Status::PENDING->getValue(), Status::VERIFIED->getValue()];
+
+        return (new OrderTransaction())->getCount([
+            'orderId' => $order->get_id(),
+            ['status', 'IN', $statuses],
+            ['hash', '!=', $hash],
+        ]) > 0;
     }
 
     /**
@@ -256,9 +295,14 @@ class Payment
     /**
      * A cp_init gives the checkout's own pending order back (see Checkout::createPendingOrder()), but
      * WooCommerce counts the coupons that order holds as used: validating the cart again would remove
-     * a coupon whose last use the buyer's own order holds, and quote a second order without it. The
-     * order's holds are released before WooCommerce validates the cart; create_order() holds the
-     * coupons again for the order it gives back or creates.
+     * a coupon whose last use the buyer's own order holds, and quote a second order without it. So the
+     * order's holds are released before WooCommerce calculates and validates the cart, but only while
+     * create_order() would give that order back (Checkout::resumes(): the same cart and total), and
+     * create_order() holds them again for it. Any other way the request goes on, the order holds its
+     * coupons again: when create_order() makes a new order instead (this request changed the total, as
+     * a posted address with another tax or shipping rate does, or another plugin makes the order) and
+     * when the request ends without an order (an error notice). An order that keeps its discount
+     * without its hold would let another order take the coupon's last use.
      * @return void
      */
     public function releaseCouponHolds(): void
@@ -271,16 +315,71 @@ class Payment
             return;
         }
 
-        $orderId = absint(WC()->session->get('cp_order_id'));
-        $order = wc_get_order($orderId);
+        $order = wc_get_order(absint(WC()->session->get('cp_order_id')));
 
         if (
             $order instanceof \WC_Order &&
-            absint(WC()->session->get('order_awaiting_payment')) === $orderId &&
             Gateway::ID === $order->get_payment_method() &&
-            $order->has_status(['pending', 'failed'])
+            $this->checkout->resumes($order)
         ) {
             $order->get_data_store()->release_held_coupons($order);
+            $this->releasedOrder = $order;
+
+            add_action('woocommerce_resume_order', [$this, 'couponHoldsResumed']);
+            add_filter('woocommerce_create_order', [$this, 'holdCouponsForNewOrder'], PHP_INT_MAX);
+            add_action('shutdown', [$this, 'holdReleasedCoupons'], 1);
+        }
+    }
+
+    /**
+     * create_order() gives the released order back, and holds its coupons again itself.
+     * @param mixed $orderId
+     * @return void
+     */
+    public function couponHoldsResumed(mixed $orderId): void
+    {
+        if ($this->releasedOrder && $this->releasedOrder->get_id() === absint($orderId)) {
+            $this->releasedOrder = null;
+        }
+    }
+
+    /**
+     * create_order() is about to make a new order, or another plugin made one: the released
+     * order holds its coupons first, so the new order gets a coupon only while its usage limit
+     * allows. An error here stops create_order(), and the cp_init answers it.
+     * @param mixed $orderId the order another plugin made, if any
+     * @return mixed
+     */
+    public function holdCouponsForNewOrder(mixed $orderId): mixed
+    {
+        if ($this->releasedOrder && ($orderId || !$this->checkout->resumes($this->releasedOrder))) {
+            $order = $this->releasedOrder;
+            $this->releasedOrder = null;
+            $this->checkout->holdCoupons($order);
+        }
+
+        return $orderId;
+    }
+
+    /**
+     * The request ends and create_order() did not give the released order back: it holds its
+     * coupons again.
+     * @return void
+     */
+    public function holdReleasedCoupons(): void
+    {
+        if (!$this->releasedOrder) {
+            return;
+        }
+
+        $order = $this->releasedOrder;
+        $this->releasedOrder = null;
+
+        try {
+            $this->checkout->holdCoupons($order);
+        } catch (\Exception $e) {
+            // a coupon's last use was taken meanwhile: nothing is left to hold
+            Helpers::debug($e->getMessage(), 'ERROR', $e);
         }
     }
 
@@ -409,7 +508,8 @@ class Payment
                         'init' => $init->prepareForJsSide()
                     ]);
                 } catch (\Exception $e) {
-                    Response::error($e->getMessage());
+                    // WooCommerce's and other plugins' messages, which checkout.js shows as HTML
+                    Response::error(wc_kses_notice($e->getMessage()));
                 }
             }
 
