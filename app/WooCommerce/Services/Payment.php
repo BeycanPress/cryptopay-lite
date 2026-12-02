@@ -175,7 +175,7 @@ class Payment
             ));
         }
 
-        if (!$this->holdsCoupons($order)) {
+        if (!self::holdsCoupons($order)) {
             throw new \Exception(esc_html__(
                 'A coupon of this order has reached its usage limit meanwhile. Please place the order again.',
                 'cryptopay'
@@ -194,10 +194,12 @@ class Payment
      * another order could take a coupon's last use meanwhile. So an order of either checkout whose use
      * is not recorded is quoted and paid only while it holds each such coupon, unexpired, or holds it
      * again now with WooCommerce's own atomic hold, which counts every other order's uses and holds.
+     * WooCommerce records the use of a failed order that becomes pending again without checking the
+     * limits, so the gateway checks this before it makes an order pending (Gateway::process_payment()).
      * @param \WC_Order $order
      * @return bool false when a coupon's last use is taken
      */
-    private function holdsCoupons(\WC_Order $order): bool
+    public static function holdsCoupons(\WC_Order $order): bool
     {
         $orderStore = $order->get_data_store();
 
@@ -215,6 +217,7 @@ class Payment
         // the customer WooCommerce records the use for: the account, or the billing e-mail address
         $email = strtolower(sanitize_email($order->get_billing_email()));
         $alias = $order->get_customer_id() ? (string) $order->get_customer_id() : $email;
+        $aliases = null;
         $taken = false;
 
         try {
@@ -243,11 +246,10 @@ class Payment
                     0 < $coupon->get_usage_limit_per_user() &&
                     !CouponDataStore::countHolds($id, $heldForUsers[$id] ?? null, [$alias])
                 ) {
-                    $aliases = array_values(array_filter([(string) $order->get_customer_id(), $email]));
-                    if ($store->has_callable('add_recorded_user_ids_to_aliases')) {
-                        $aliases = $store->add_recorded_user_ids_to_aliases($coupon, $aliases);
-                    }
-                    $key = $store->check_and_hold_coupon_for_user($coupon, $aliases, $alias);
+                    $aliases ??= self::customerAliases($order, $email);
+                    $couponAliases = $store->has_callable('add_recorded_user_ids_to_aliases')
+                        ? $store->add_recorded_user_ids_to_aliases($coupon, $aliases) : $aliases;
+                    $key = $store->check_and_hold_coupon_for_user($coupon, $couponAliases, $alias);
                     if (null !== $key && !is_string($key)) {
                         return false;
                     }
@@ -266,6 +268,45 @@ class Payment
         }
 
         return true;
+    }
+
+    /**
+     * The user IDs and e-mail addresses whose uses and holds of a coupon count for the order's customer, as
+     * WooCommerce's checkout counts them when it holds a coupon (WC_Abstract_Order::hold_applied_coupons()), with
+     * the order's customer in place of the visitor: the billing address, the account and its address, the
+     * accounts of those addresses, and the accounts whose billing address is one of them.
+     * @param \WC_Order $order
+     * @param string $email the order's billing e-mail address, sanitized
+     * @return array<string>
+     */
+    private static function customerAliases(\WC_Order $order, string $email): array
+    {
+        $emails = [$email];
+        $userIds = [];
+
+        if ($order->get_customer_id()) {
+            $userIds[] = $order->get_customer_id();
+            $customer = get_userdata($order->get_customer_id());
+            $emails[] = $customer ? strtolower(sanitize_email($customer->user_email)) : '';
+        }
+
+        $emails = array_values(array_unique(array_filter($emails)));
+
+        foreach ($emails as $address) {
+            $user = get_user_by('email', $address);
+            if ($user) {
+                $userIds[] = $user->ID;
+            }
+        }
+
+        if ($emails) {
+            $userIds = array_merge($userIds, get_users([
+                'fields' => 'ID',
+                'meta_query' => [['key' => 'billing_email', 'value' => $emails, 'compare' => 'IN']],
+            ]));
+        }
+
+        return array_merge(array_map('strval', array_unique(array_map('intval', $userIds))), $emails);
     }
 
     /**

@@ -13,6 +13,7 @@ use BeycanPress\CryptoPayLite\Helpers;
 use BeycanPress\CryptoPayLite\Payment;
 use BeycanPress\CryptoPayLite\Constants;
 use BeycanPress\CryptoPayLite\PluginHero\Hook;
+use BeycanPress\CryptoPayLite\WooCommerce\Services\Payment as WcPayment;
 // Types
 use BeycanPress\CryptoPayLite\Types\Order\OrderType;
 
@@ -318,6 +319,15 @@ class CryptoPay extends \WC_Payment_Gateway
 
             $url = $order->get_checkout_order_received_url();
         } else {
+            // a failed order paid again (its order-pay form): WooCommerce records its coupon uses when it is pending
+            // again, without checking the limits, so it must hold its coupons first
+            if (!WcPayment::holdsCoupons($order)) {
+                throw new \Exception(esc_html__(
+                    'A coupon of this order has reached its usage limit meanwhile. Please place the order again.',
+                    'cryptopay'
+                ));
+            }
+
             $order->update_status('wc-pending', esc_html__('Payment is awaited.', 'cryptopay'));
 
             $order->add_order_note(
